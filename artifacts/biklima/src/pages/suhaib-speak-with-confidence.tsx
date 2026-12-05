@@ -1,5 +1,5 @@
 import { Link } from "wouter";
-import { CalendarDays, CheckCircle2, Clock, Users, Video } from "lucide-react";
+import { CalendarDays, CheckCircle2, Clock, Tag, User, Users, Video } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -15,14 +15,20 @@ import { usePageMeta } from "@/hooks/use-page-meta";
  * To launch, fill in the values — nothing else needs to change.
  */
 const COURSE = {
-  /** Price in USD, e.g. 40. null = not announced yet. */
-  priceUsd: null as number | null,
-  /** Date and time shown to visitors (Amman time), e.g. "السبت 10 يناير، 6:00 م". */
-  dateLabel: null as string | null,
-  /** Total seats, e.g. 12. null = not shown. */
-  seats: null as number | null,
+  /** Price in USD per person. null = not announced yet. */
+  priceUsd: 75 as number | null,
+  /** Date and time shown to visitors (Amman time). */
+  dateLabel: "السبت 20 مارس 2027، 6:00 م بتوقيت عمان" as string | null,
+  /** Total seats. null = not shown. */
+  seats: 5 as number | null,
   /** Stripe Payment Link (https://buy.stripe.com/...). null = booking closed. */
   paymentUrl: null as string | null,
+};
+
+/** Private one-to-one option. Price and details are shown only once decided. */
+const PRIVATE = {
+  /** Price in USD, e.g. 150. null = "announced soon". Not final yet. */
+  priceUsd: null as number | null,
 };
 
 const DURATION_LABEL = "3 ساعات مباشرة على Zoom";
@@ -89,7 +95,10 @@ export default function SuhaibSpeakWithConfidencePage() {
   const facts = [
     { icon: Video, text: DURATION_LABEL },
     { icon: CalendarDays, text: COURSE.dateLabel ?? "الموعد يعلن قريبا" },
-    ...(COURSE.seats != null ? [{ icon: Users, text: `${COURSE.seats} مقعدا فقط` }] : []),
+    ...(COURSE.seats != null
+      ? [{ icon: Users, text: `${COURSE.seats} ${COURSE.seats <= 10 ? "مقاعد" : "مقعدا"} فقط` }]
+      : []),
+    ...(COURSE.priceUsd != null ? [{ icon: Tag, text: `${COURSE.priceUsd}$ للشخص` }] : []),
   ];
 
   return (
@@ -101,7 +110,7 @@ export default function SuhaibSpeakWithConfidencePage() {
             تكلم بثقة في الاجتماعات والمقابلات والعروض
           </h1>
           <p className="text-lg text-foreground/80">
-            ثلاث ساعات مباشرة على Zoom. تتدرب وتتكلم وتأخذ ملاحظات.
+            ثلاث ساعات مباشرة على Zoom في مجموعة صغيرة. تتدرب وتتكلم وتأخذ ملاحظات.
           </p>
           <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-foreground/80">
             {facts.map(({ icon: Icon, text }) => (
@@ -157,6 +166,21 @@ export default function SuhaibSpeakWithConfidencePage() {
           </p>
         </section>
 
+        <section aria-labelledby="private-h" className="space-y-3">
+          <h2 id="private-h" className="font-serif text-2xl font-bold flex items-center gap-2">
+            <User className="w-5 h-5 text-primary" aria-hidden />
+            تفضل جلسة خاصة؟
+          </h2>
+          <p className="text-foreground/85 leading-relaxed">
+            جلسة فردية معك وحدك، بلا جمهور. تتدرب على موقفك أنت: اجتماع أو مقابلة أو عرض.
+            مناسبة لمن يفضل الخصوصية.
+          </p>
+          <p className="text-sm text-foreground/80">
+            {PRIVATE.priceUsd != null ? `${PRIVATE.priceUsd}$. ` : "السعر والتفاصيل يعلنان قريبا. "}
+            التسجيل يفتح بعد الدورة الجماعية. تنقل الجلسة مرة واحدة بإشعار قبلها بـ 24 ساعة على الأقل.
+          </p>
+        </section>
+
         <section aria-labelledby="needs-h" className="space-y-3">
           <h2 id="needs-h" className="font-serif text-2xl font-bold">ما تحتاجه</h2>
           <ul className="list-disc ms-6 space-y-1.5 text-foreground/85">
@@ -175,11 +199,21 @@ export default function SuhaibSpeakWithConfidencePage() {
             ))}
             <div>
               <dt className="font-bold">ماذا عن الإلغاء والاسترداد؟</dt>
-              <dd className="text-foreground/85 mt-1">
-                تسري{" "}
-                <Link href="/terms" className="text-primary underline underline-offset-4">
-                  الشروط والأحكام
-                </Link>.
+              <dd className="text-foreground/85 mt-1 space-y-1.5">
+                <p>
+                  إذا لم يسجل ثلاثة مشاركين على الأقل قبل الموعد بثلاثة أيام، نلغي الدورة
+                  ونرد المبلغ كاملا، أو تنقل مقعدك إلى دورة قادمة.
+                </p>
+                <p>
+                  يمكنك استرداد المبلغ كاملا حتى 48 ساعة قبل الموعد. بعدها لا استرداد، لكن
+                  يمكن نقل مقعدك إلى دورة قادمة. التأخر أو الغياب لا يعاد فيه المبلغ.
+                </p>
+                <p>
+                  وتسري أيضا{" "}
+                  <Link href="/terms" className="text-primary underline underline-offset-4">
+                    الشروط والأحكام
+                  </Link>.
+                </p>
               </dd>
             </div>
           </dl>
