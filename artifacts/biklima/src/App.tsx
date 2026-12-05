@@ -56,6 +56,7 @@ const PrivacyPage = lazy(() => import("@/pages/privacy"));
 const TermsPage = lazy(() => import("@/pages/terms"));
 const AccreditationsPage = lazy(() => import("@/pages/accreditations"));
 const PoliciesPage = lazy(() => import("@/pages/policies"));
+const SuhaibSpeakPage = lazy(() => import("@/pages/suhaib-speak-with-confidence"));
 
 // Admin pages — group into a single chunk per page; they all require an
 // authenticated admin so an anonymous visitor never pays for them.
@@ -234,6 +235,7 @@ function AppRouter() {
           {() => (<AdminRoute><AdminAnalytics /></AdminRoute>)}
         </Route>
         <Route path="/manage-registration" component={ManageRegistration} />
+        <Route path="/suhaib/speak-with-confidence" component={SuhaibSpeakPage} />
         <Route path="/privacy" component={PrivacyPage} />
         <Route path="/terms" component={TermsPage} />
         <Route path="/accreditations" component={AccreditationsPage} />
