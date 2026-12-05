@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion, useInView } from "framer-motion";
 import { Users, Globe, BookOpen, GraduationCap } from "lucide-react";
 import { useLang } from "@/hooks/useLang";
 import { T } from "@/translations";
+import {
+  PUBLISHED_FIGURES,
+  formatFigure,
+  type PublishedFigureKey,
+} from "@/publishedFigures";
 
-const TARGETS = {
-  trainees: 850,
-  countries: 7,
-  programs: 4,
-  trainers: 32,
-} as const;
+// The figures live in one place now — this section and the impact page were
+// each carrying their own copy, and the trainee count differed between them.
+const TARGETS = Object.fromEntries(
+  PUBLISHED_FIGURES.map((f) => [f.key, f.value]),
+) as Record<PublishedFigureKey, number>;
 
 function useCountUp(target: number, run: boolean, durationMs = 1600) {
   const [value, setValue] = useState(0);
@@ -30,10 +34,6 @@ function useCountUp(target: number, run: boolean, durationMs = 1600) {
   return value;
 }
 
-function formatNumber(n: number, lang: "ar" | "en"): string {
-  return new Intl.NumberFormat(lang === "ar" ? "ar-EG" : "en-US").format(n);
-}
-
 export function StatsSection() {
   const { lang } = useLang();
   const t = T[lang].stats;
@@ -45,18 +45,25 @@ export function StatsSection() {
   const programs = useCountUp(TARGETS.programs, inView);
   const trainers = useCountUp(TARGETS.trainers, inView);
 
-  const items = [
-    { icon: <Users className="w-7 h-7" />, value: trainees, suffix: "+", label: t.trainees },
-    { icon: <Globe className="w-7 h-7" />, value: countries, suffix: "", label: t.countries },
-    { icon: <BookOpen className="w-7 h-7" />, value: programs, suffix: "", label: t.programs },
-    { icon: <GraduationCap className="w-7 h-7" />, value: trainers, suffix: "+", label: t.trainers },
-  ];
+  const ICONS: Record<PublishedFigureKey, ReactNode> = {
+    trainees: <Users className="w-7 h-7" />,
+    countries: <Globe className="w-7 h-7" />,
+    programs: <BookOpen className="w-7 h-7" />,
+    trainers: <GraduationCap className="w-7 h-7" />,
+  };
+  const counted: Record<PublishedFigureKey, number> = { trainees, countries, programs, trainers };
+  const items = PUBLISHED_FIGURES.map((f) => ({
+    icon: ICONS[f.key],
+    value: counted[f.key],
+    suffix: f.suffix,
+    label: t[f.key],
+  }));
 
   return (
     <section
       ref={ref}
       id="stats"
-      className="py-12 md:py-20 bg-gradient-to-b from-primary to-primary/90 text-primary-foreground relative overflow-hidden"
+      className="py-10 md:py-20 bg-gradient-to-b from-primary to-primary/90 text-primary-foreground relative overflow-hidden"
       data-testid="section-stats"
     >
       <div aria-hidden className="absolute inset-0 opacity-10">
@@ -70,7 +77,7 @@ export function StatsSection() {
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
           transition={{ duration: 0.5 }}
-          className="text-center mb-12 max-w-2xl mx-auto"
+          className="text-center mb-8 md:mb-12 max-w-2xl mx-auto"
         >
           <p className="uppercase tracking-[0.25em] text-xs sm:text-sm text-white/70 font-bold mb-3">
             {t.eyebrow}
@@ -89,17 +96,17 @@ export function StatsSection() {
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true }}
               transition={{ delay: i * 0.08, duration: 0.45 }}
-              className="bg-white/10 backdrop-blur-sm border border-white/15 rounded-3xl p-5 sm:p-6 text-center"
+              className="bg-white/10 backdrop-blur-sm border border-white/15 rounded-2xl md:rounded-3xl p-3 sm:p-6 text-center"
               data-testid={`stat-card-${i}`}
             >
-              <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-white/15 text-white mb-4">
+              <div className="inline-flex items-center justify-center w-10 h-10 md:w-14 md:h-14 rounded-xl md:rounded-2xl bg-white/15 text-white mb-2 md:mb-4">
                 {item.icon}
               </div>
               <div
-                className="font-serif text-3xl sm:text-4xl md:text-5xl font-bold leading-none mb-2 tabular-nums"
+                className="font-serif text-2xl sm:text-4xl md:text-5xl font-bold leading-none mb-1 md:mb-2 tabular-nums"
                 data-testid={`stat-value-${i}`}
               >
-                {formatNumber(item.value, lang)}
+                {formatFigure(item.value, lang)}
                 <span className="text-accent">{item.suffix}</span>
               </div>
               <p className="text-xs sm:text-sm text-white/85 leading-snug font-medium">{item.label}</p>

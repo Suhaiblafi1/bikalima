@@ -2,6 +2,7 @@ import React from "react";
 import { useLocation } from "wouter";
 import { CheckCircle2, Users, Target, BookOpen, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { formatMoney } from "@/lib/site-config";
 import {
   Accordion,
   AccordionItem,
@@ -406,11 +407,14 @@ export function CourseHero({ title, tagline, role, sessions, hours, priceJod, fo
   const baseUrl = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
 
   return (
-    <div className={`relative bg-gradient-to-br ${heroGradient} text-white overflow-hidden`}>
+    <div className={`relative ${coverImage ? "bg-foreground" : `bg-gradient-to-br ${heroGradient}`} text-white overflow-hidden`}>
+      {/* Same correction as the programme hero: the image at 25% under an 80%
+          wash left almost nothing of the photograph visible. */}
       {coverImage && (
         <div className="absolute inset-0">
-          <img src={coverImage} alt={title} className="w-full h-full object-cover opacity-25" />
-          <div className={`absolute inset-0 bg-gradient-to-br ${heroGradient} opacity-80`} />
+          <img src={coverImage} alt={title} className="w-full h-full object-cover" loading="lazy" decoding="async" />
+          <div className={`absolute inset-0 bg-gradient-to-br ${heroGradient} opacity-[0.82]`} />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent" />
         </div>
       )}
       <div className="relative max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 md:py-20">
@@ -438,7 +442,7 @@ export function CourseHero({ title, tagline, role, sessions, hours, priceJod, fo
               <>
                 <span className="text-white/40">·</span>
                 <span className="font-bold text-white text-base">
-                  {priceJod} {lang === "ar" ? "د.أ" : "JOD"}
+                  {formatMoney(priceJod)} {lang === "ar" ? "د.أ" : "JOD"}
                 </span>
               </>
             )}
@@ -453,7 +457,7 @@ export function CourseHero({ title, tagline, role, sessions, hours, priceJod, fo
             >
               {lang === "ar" ? "احجز مقعدك" : "Reserve Your Spot"}
               {typeof priceJod === "number" && (
-                <span className="font-normal opacity-80 ms-2">— {priceJod} {lang === "ar" ? "د.أ" : "JOD"}</span>
+                <span className="font-normal opacity-80 ms-2">— {formatMoney(priceJod)} {lang === "ar" ? "د.أ" : "JOD"}</span>
               )}
             </Button>
           </div>
@@ -837,8 +841,8 @@ export function FinalCTA({ title, priceJod, slug, lang }: FinalCTAProps) {
         </h2>
         <p className="text-white/80">
           {lang === "ar"
-            ? `انضم للبرنامج مقابل ${typeof priceJod === "number" ? priceJod : "—"} د.أ فقط`
-            : `Join the program for just ${typeof priceJod === "number" ? priceJod : "—"} JOD`}
+            ? `انضم للبرنامج مقابل ${typeof priceJod === "number" ? formatMoney(priceJod) : "—"} د.أ فقط`
+            : `Join the program for just ${typeof priceJod === "number" ? formatMoney(priceJod) : "—"} JOD`}
         </p>
         <Button
           size="lg"

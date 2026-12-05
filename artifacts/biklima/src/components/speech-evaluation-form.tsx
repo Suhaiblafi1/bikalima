@@ -3,26 +3,19 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PhoneInput } from "@/components/phone-input";
-import { Textarea } from "@/components/ui/textarea";
-import { Mic2, Video, FileText, CheckCircle2, Send, Clock, Loader2 } from "lucide-react";
+import { Mic2, CheckCircle2, Send, Clock, Loader2 } from "lucide-react";
 import type { Lang } from "../translations";
-import { useFeatureFlag } from "@/hooks/use-feature-flag";
 
 function getApiBase(): string {
   const base = import.meta.env.BASE_URL || "/";
   return base.replace(/\/$/, "").replace(/\/[^/]+$/, "") + "/api";
 }
 
-type Mode = "text" | "video";
-
 type SpeechFormText = {
   badge: string;
   heading: string;
   sub: string;
-  modeText: string;
   modeVideo: string;
-  textPlaceholder: string;
-  textHint: string;
   videoPlaceholder: string;
   videoHint: string;
   nameLabel: string;
@@ -32,6 +25,7 @@ type SpeechFormText = {
   submit: string;
   submitting: string;
   privacy: string;
+  consentLabel: string;
   successHeading: string;
   successBody: string;
   successCta: string;
@@ -40,18 +34,16 @@ type SpeechFormText = {
   errorEmail: string;
   errorWhatsapp: string;
   errorVideoUrl: string;
+  errorConsent: string;
   errorGeneric: string;
 };
 
 const TEXT: Record<Lang, SpeechFormText> = {
   ar: {
     badge: "تقييم مجاني",
-    heading: "قيّم خطابك خلال ٦٠ ثانية",
-    sub: "أرسل نصاً قصيراً أو رابط فيديو لخطابك، وسيصلك تقييم أوّلي من فريق بكلمة خلال ٤٨ ساعة.",
-    modeText: "اكتب نص الخطاب",
+    heading: "أرسل رابط خطابك لنقيّم مهاراتك",
+    sub: "أرسل رابط فيديو لخطابك، وسيطّلع عليه فريق بكلمة ويرسل لك تقييماً أولياً خلال ٤٨ ساعة.",
     modeVideo: "أرسل رابط فيديو",
-    textPlaceholder: "اكتب هنا الفقرة الأولى من خطابك أو فكرة عرضك (مثال: مقدمة، نقاط رئيسية، خاتمة)...",
-    textHint: "حتى ٥٠٠٠ حرف.",
     videoPlaceholder: "https://youtu.be/... أو https://drive.google.com/...",
     videoHint: "ضع رابطاً مباشراً (يوتيوب، Drive، Vimeo، إلخ).",
     nameLabel: "الاسم الكامل",
@@ -61,24 +53,23 @@ const TEXT: Record<Lang, SpeechFormText> = {
     submit: "أرسل للتقييم",
     submitting: "جارٍ الإرسال...",
     privacy: "بياناتك تُستخدم فقط للتواصل معك حول هذا التقييم.",
+    consentLabel: "أوافق على أن يشاهد فريق بكلمة رابط الفيديو لغرض التقييم البشري، وعلى الاحتفاظ بالطلب لمدة لا تتجاوز 90 يوماً.",
     successHeading: "وصلنا طلبك",
     successBody: "سيصلك تقييم أوّلي من فريق بكلمة خلال ٤٨ ساعة على بريدك أو رقم واتساب.",
     successCta: "أرسل طلباً آخر",
     errorMissing: "الرجاء تعبئة الاسم والبريد ورقم واتساب.",
-    errorContent: "أرفق نص الخطاب أو رابط الفيديو لإكمال الطلب.",
+    errorContent: "أرفق رابط الفيديو لإكمال الطلب.",
     errorEmail: "البريد الإلكتروني غير صالح.",
     errorWhatsapp: "رقم واتساب قصير جداً.",
     errorVideoUrl: "رابط الفيديو غير صالح.",
+    errorConsent: "يلزم الموافقة على مشاهدة الفيديو وسياسة الاحتفاظ قبل الإرسال.",
     errorGeneric: "تعذّر إرسال الطلب، حاول مرة أخرى.",
   },
   en: {
     badge: "Free evaluation",
-    heading: "Get your speech evaluated in 60 seconds",
-    sub: "Send a short text or a video link of your speech and our team at Bikalima will send you an initial evaluation within 48 hours.",
-    modeText: "Type your speech",
+    heading: "Send your speech video for a skills review",
+    sub: "Send a video link of your speech. The Bikalima team will review it and send you an initial evaluation within 48 hours.",
     modeVideo: "Send a video link",
-    textPlaceholder: "Paste the first paragraph of your speech or your talk idea (e.g. opening, key points, conclusion)...",
-    textHint: "Up to 5000 characters.",
     videoPlaceholder: "https://youtu.be/... or https://drive.google.com/...",
     videoHint: "Use a direct link (YouTube, Drive, Vimeo, etc).",
     nameLabel: "Full name",
@@ -88,14 +79,16 @@ const TEXT: Record<Lang, SpeechFormText> = {
     submit: "Send for evaluation",
     submitting: "Sending...",
     privacy: "Your information is only used to contact you about this evaluation.",
+    consentLabel: "I allow the Bikalima team to view this video for a human review and retain the request for no more than 90 days.",
     successHeading: "We received your request",
     successBody: "Our Bikalima team will send you an initial evaluation within 48 hours via email or WhatsApp.",
     successCta: "Send another request",
     errorMissing: "Please fill in your name, email, and WhatsApp number.",
-    errorContent: "Attach a speech text or a video link to complete your request.",
+    errorContent: "Attach a video link to complete your request.",
     errorEmail: "Email address is invalid.",
     errorWhatsapp: "WhatsApp number is too short.",
     errorVideoUrl: "Video URL is invalid.",
+    errorConsent: "Please agree to the video review and retention policy before submitting.",
     errorGeneric: "Could not submit your request — please try again.",
   },
 };
@@ -104,13 +97,11 @@ const EMAIL_RX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function SpeechEvaluationForm({ lang }: { lang: Lang }) {
   const t = TEXT[lang];
-  const videoEnabled = useFeatureFlag("video_upload");
-  const [mode, setMode] = useState<Mode>("text");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
-  const [speechText, setSpeechText] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
+  const [privacyConsent, setPrivacyConsent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
@@ -119,9 +110,8 @@ export function SpeechEvaluationForm({ lang }: { lang: Lang }) {
     setFullName("");
     setEmail("");
     setWhatsapp("");
-    setSpeechText("");
     setVideoUrl("");
-    setMode("text");
+    setPrivacyConsent(false);
     setError(null);
     setSuccess(false);
   };
@@ -133,7 +123,6 @@ export function SpeechEvaluationForm({ lang }: { lang: Lang }) {
     const name = fullName.trim();
     const mail = email.trim();
     const wa = whatsapp.trim();
-    const txt = speechText.trim();
     const vid = videoUrl.trim();
 
     if (!name || !mail || !wa) {
@@ -148,22 +137,20 @@ export function SpeechEvaluationForm({ lang }: { lang: Lang }) {
       setError(t.errorWhatsapp);
       return;
     }
-    if (mode === "text" && !txt) {
+    if (!vid) {
       setError(t.errorContent);
       return;
     }
-    if (mode === "video") {
-      if (!vid) {
-        setError(t.errorContent);
-        return;
-      }
-      try {
-        const u = new URL(vid);
-        if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("scheme");
-      } catch {
-        setError(t.errorVideoUrl);
-        return;
-      }
+    if (!privacyConsent) {
+      setError(t.errorConsent);
+      return;
+    }
+    try {
+      const u = new URL(vid);
+      if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("scheme");
+    } catch {
+      setError(t.errorVideoUrl);
+      return;
     }
 
     setSubmitting(true);
@@ -175,8 +162,8 @@ export function SpeechEvaluationForm({ lang }: { lang: Lang }) {
           fullName: name,
           email: mail,
           whatsapp: wa,
-          speechText: mode === "text" ? txt : "",
-          videoUrl: mode === "video" ? vid : "",
+          videoUrl: vid,
+          privacyConsent,
         }),
       });
       if (!res.ok) {
@@ -251,76 +238,22 @@ export function SpeechEvaluationForm({ lang }: { lang: Lang }) {
                 onSubmit={handleSubmit}
                 className="p-4 md:p-6 space-y-3.5"
               >
-                {/* Mode tabs — compact pill */}
-                <div className="inline-flex w-full bg-muted/50 p-1 rounded-full">
-                  <button
-                    type="button"
-                    onClick={() => setMode("text")}
-                    className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full text-xs md:text-sm font-medium transition-all ${
-                      mode === "text"
-                        ? "bg-background shadow-sm text-foreground"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                    data-testid="speech-eval-mode-text"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    {t.modeText}
-                  </button>
-                  {videoEnabled && (
-                    <button
-                      type="button"
-                      onClick={() => setMode("video")}
-                      className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full text-xs md:text-sm font-medium transition-all ${
-                        mode === "video"
-                          ? "bg-background shadow-sm text-foreground"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                      data-testid="speech-eval-mode-video"
-                    >
-                      <Video className="w-3.5 h-3.5" />
-                      {t.modeVideo}
-                    </button>
-                  )}
+                <div className="space-y-1">
+                  <Input
+                    id="speech-video"
+                    type="url"
+                    value={videoUrl}
+                    onChange={(e) => setVideoUrl(e.target.value)}
+                    placeholder={t.videoPlaceholder}
+                    className="rounded-xl text-sm"
+                    inputMode="url"
+                    aria-label={t.modeVideo}
+                    aria-required="true"
+                    required
+                    data-testid="speech-eval-video-url"
+                  />
+                  <p className="text-[11px] text-muted-foreground">{t.videoHint}</p>
                 </div>
-
-                {/* Content input */}
-                {mode === "text" ? (
-                  <div className="space-y-1">
-                    <Textarea
-                      id="speech-text"
-                      value={speechText}
-                      onChange={(e) => setSpeechText(e.target.value.slice(0, 5000))}
-                      placeholder={t.textPlaceholder}
-                      rows={4}
-                      className="resize-y rounded-xl text-sm"
-                      aria-label={t.modeText}
-                      aria-required="true"
-                      required
-                      data-testid="speech-eval-text"
-                    />
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                      <span>{t.textHint}</span>
-                      <span>{speechText.length} / 5000</span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    <Input
-                      id="speech-video"
-                      type="url"
-                      value={videoUrl}
-                      onChange={(e) => setVideoUrl(e.target.value)}
-                      placeholder={t.videoPlaceholder}
-                      className="rounded-xl text-sm"
-                      inputMode="url"
-                      aria-label={t.modeVideo}
-                      aria-required="true"
-                      required
-                      data-testid="speech-eval-video-url"
-                    />
-                    <p className="text-[11px] text-muted-foreground">{t.videoHint}</p>
-                  </div>
-                )}
 
                 {/* Contact fields — 3 columns on desktop for compactness */}
                 <div className="grid sm:grid-cols-2 gap-3">
@@ -371,6 +304,11 @@ export function SpeechEvaluationForm({ lang }: { lang: Lang }) {
                     {error}
                   </div>
                 )}
+
+                <label className="flex items-start gap-2 rounded-xl bg-muted/40 p-3 text-xs text-muted-foreground cursor-pointer">
+                  <input type="checkbox" checked={privacyConsent} onChange={(event) => setPrivacyConsent(event.target.checked)} required className="mt-0.5" />
+                  <span>{t.consentLabel}</span>
+                </label>
 
                 <div className="flex items-center justify-between gap-3 pt-1">
                   <p className="text-[11px] text-muted-foreground line-clamp-2 flex-1">{t.privacy}</p>

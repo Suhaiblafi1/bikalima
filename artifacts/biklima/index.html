@@ -10,9 +10,17 @@
     <meta name="theme-color" content="#258f86" />
     <meta name="robots" content="index, follow" />
 
-    <!-- Favicon -->
+    <!-- Favicon and home-screen icons. The PNGs are the SVG rendered in a
+         browser, so the letter is shaped the same way people already see it —
+         rendering the SVG with a headless rasteriser clipped the glyph, since
+         it has no access to the same font fallback. -->
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
     <link rel="alternate icon" href="%BASE_URL%favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="%BASE_URL%apple-touch-icon.png" />
+    <!-- Real name, colours and icons when someone adds the site to their home
+         screen. Not a full PWA: there is no service worker, so Chrome will not
+         offer its install prompt and nothing works offline. -->
+    <link rel="manifest" href="%BASE_URL%manifest.json" />
 
     <!-- Open Graph / WhatsApp / Facebook -->
     <meta property="og:type" content="website" />
@@ -26,6 +34,43 @@
     <meta property="og:image:alt" content="بكلمة - صناعة الأثر وفن الإلقاء والخطابة" />
     <meta property="og:locale" content="ar_AR" />
 
+
+    <!-- schema.org: the site-wide graph. Static on purpose — a crawler that
+         does not run JavaScript still gets the organisation and the site,
+         which the per-page Course and FAQPage blocks cannot promise. -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "EducationalOrganization",
+            "@id": "https://bikalima.com/#organization",
+            "name": "بكلمة",
+            "alternateName": "Bikalima",
+            "url": "https://bikalima.com",
+            "logo": "https://bikalima.com/opengraph.jpg",
+            "email": "info@bikalima.com",
+            "description": "مؤسسة تعليمية وتدريبية متخصصة في بناء مهارات الخطابة والتواصل للشباب والمهنيين والمعلمين.",
+            "address": { "@type": "PostalAddress", "addressCountry": "JO" },
+            "areaServed": { "@type": "Place", "name": "الأردن والعالم العربي" },
+            "founder": { "@type": "Person", "name": "صهيب الخوالدة" },
+            "sameAs": [
+              "https://www.instagram.com/suhaiblafi/",
+              "https://www.linkedin.com/in/suhaiblafi/"
+            ]
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://bikalima.com/#website",
+            "url": "https://bikalima.com",
+            "name": "بكلمة",
+            "inLanguage": "ar",
+            "publisher": { "@id": "https://bikalima.com/#organization" }
+          }
+        ]
+      }
+    </script>
+
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="بكلمة - صناعة الأثر وفن الإلقاء والخطابة" />
@@ -33,9 +78,29 @@
     <meta name="twitter:image" content="https://bikalima.com/opengraph.jpg" />
 
     <!-- Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic:wght@400;500;600;700&family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet">
+    <!-- Fonts from this origin rather than fonts.googleapis.com, which cost a
+         reader two extra round trips to another host before text could be
+         shaped. public/fonts/fonts.css keeps the same families, weights and
+         unicode-ranges; the ranges are what stop an Arabic reader fetching the
+         latin, math and symbol subsets. -->
+    <link rel="stylesheet" href="%BASE_URL%fonts/fonts.css">
+    <!-- Avenir Arabic, the face the whole site is set in. This stylesheet is
+         generated at build time by fonts-avenir.mjs from the licensed font
+         files in public/fonts; with none present it is a comment, and the
+         families named after Avenir Arabic in index.css carry the page. It is
+         linked either way so that adding the files needs no edit here. -->
+    <link rel="stylesheet" href="%BASE_URL%fonts/avenir-arabic.css">
+    <!-- Avenir Arabic is installed now, so it renders every weight — the
+         browser synthesises bold from it rather than falling through to
+         Tajawal, which means the old Tajawal and Noto preloads were fetching
+         faces nothing draws. Preload the face that actually renders instead.
+         These tags are coupled to the files in public/fonts: keep them in
+         step, because a preload for a missing font would be answered by the
+         SPA rewrite with an HTML document. The build prints the weights it
+         found. Only two of the six are preloaded — body and bold, which is
+         what the first screen draws; the rest load when a page needs them. -->
+    <link rel="preload" href="%BASE_URL%fonts/avenir-arabic-400-book.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="%BASE_URL%fonts/avenir-arabic-700-heavy.woff2" as="font" type="font/woff2" crossorigin>
   </head>
   <body>
     <div id="root"></div>

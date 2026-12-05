@@ -19,27 +19,19 @@ import {
 } from "@workspace/db";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { isSupervisorOrAdmin, requireAdmin, requireRole } from "../lib/admin.js";
+import { isCourseTrainer, isEnrolled, trainerCourseIds } from "../lib/course-access.js";
 import { createNotification } from "../lib/notifications.js";
 import { awardBadgeIfEligible } from "../lib/platform.js";
 
 const router: IRouter = Router();
 
 // ── Constants ──────────────────────────────────────────────────────────
-export const SKILL_KEYS = [
-  "idea", "structure", "voice", "body", "improvisation",
-  "impact", "confidence", "fear_management",
-] as const;
+import { SKILL_KEYS, creditSkillPoints } from "../lib/skills.js";
+import { SKILL_LABELS_AR } from "@workspace/assessment";
+// Re-exported so existing importers of this module keep working.
+export { SKILL_KEYS };
 
-export const SKILL_LABELS_AR: Record<string, string> = {
-  idea: "الفكرة",
-  structure: "البناء",
-  voice: "الصوت",
-  body: "لغة الجسد",
-  improvisation: "الارتجال",
-  impact: "التأثير",
-  confidence: "الثقة",
-  fear_management: "إدارة الخوف",
-};
+export { SKILL_LABELS_AR } from "@workspace/assessment";
 
 export const RUBRIC_CRITERIA = [
   { key: "clarity",     ar: "وضوح الفكرة" },
@@ -127,27 +119,68 @@ export async function bootstrapActivities(): Promise<void> {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────
-async function isCourseTrainer(userId: string, courseId: string): Promise<boolean> {
-  const [row] = await db.select({ id: courseTrainersTable.id })
-    .from(courseTrainersTable)
-    .where(and(eq(courseTrainersTable.userId, userId), eq(courseTrainersTable.courseId, courseId)))
-    .limit(1);
-  return !!row;
+type QuizQuestion = { q?: unknown; choices?: unknown; answer?: unknown };
+
+function learnerSafeConfig(type: ActivityType, config: Record<string, unknown>): Record<string, unknown> {
+  if (type !== "quiz") return config;
+  const questions = Array.isArray(config.questions)
+    ? (config.questions as QuizQuestion[]).map(({ answer: _answer, ...question }) => question)
+    : [];
+  return { ...config, questions };
 }
 
-async function getUserCoursesAsTrainer(userId: string): Promise<string[]> {
-  const rows = await db.select({ courseId: courseTrainersTable.courseId })
-    .from(courseTrainersTable)
-    .where(eq(courseTrainersTable.userId, userId));
-  return rows.map(r => r.courseId);
+function numericPicks(payload: Record<string, unknown>): Record<string, number> | null {
+  const value = payload.picks;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const picks: Record<string, number> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^\d+$/.test(key) || !Number.isInteger(raw) || (raw as number) < 0) return null;
+    picks[key] = raw as number;
+  }
+  return picks;
 }
 
-async function isEnrolled(userId: string, courseId: string): Promise<boolean> {
-  const [row] = await db.select({ id: enrollmentsTable.id })
-    .from(enrollmentsTable)
-    .where(and(eq(enrollmentsTable.userId, userId), eq(enrollmentsTable.courseId, courseId)))
-    .limit(1);
-  return !!row;
+function gradeAutoActivity(
+  type: ActivityType,
+  config: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): { score: number; passed: boolean } | null {
+  if (type === "quiz") {
+    const questions = Array.isArray(config.questions) ? config.questions as QuizQuestion[] : [];
+    const picks = numericPicks(payload);
+    if (questions.length === 0 || !picks || Object.keys(picks).length !== questions.length) return null;
+    let correct = 0;
+    for (let index = 0; index < questions.length; index += 1) {
+      const answer = questions[index]?.answer;
+      if (Number.isInteger(answer) && picks[String(index)] === answer) correct += 1;
+    }
+    const score = Math.round((correct / questions.length) * 100);
+    const configuredPass = Number(config.passScore);
+    const passScore = Number.isFinite(configuredPass) ? Math.max(0, Math.min(100, configuredPass)) : 60;
+    return { score, passed: score >= passScore };
+  }
+  if (type === "drag_drop") {
+    const pairs = Array.isArray(config.pairs) ? config.pairs : [];
+    const picks = numericPicks(payload);
+    if (pairs.length === 0 || !picks || Object.keys(picks).length !== pairs.length) return null;
+    let correct = 0;
+    for (let index = 0; index < pairs.length; index += 1) {
+      if (picks[String(index)] === index) correct += 1;
+    }
+    const score = Math.round((correct / pairs.length) * 100);
+    return { score, passed: score >= 60 };
+  }
+  if (type === "self_assessment") {
+    const valsRaw = payload.vals;
+    if (!valsRaw || typeof valsRaw !== "object" || Array.isArray(valsRaw)) return null;
+    const rawValues = Object.values(valsRaw as Record<string, unknown>);
+    const scale = Math.max(1, Math.min(10, Number(config.scale) || 5));
+    if (rawValues.length === 0 || rawValues.some((value) => !Number.isFinite(value) || Number(value) < 1 || Number(value) > scale)) return null;
+    const values = rawValues.map(Number);
+    const average = values.reduce((sum, value) => sum + value, 0) / values.length;
+    return { score: Math.round((average / scale) * 100), passed: true };
+  }
+  return null;
 }
 
 // Resolve { courseId, isFreePreview } for a lesson id, or null when missing.
@@ -215,22 +248,26 @@ async function recomputeLessonProgress(userId: string, lessonId: string): Promis
         .where(eq(lessonProgressTable.id, existing.id));
     }
   } else if (allDone) {
-    await db.insert(lessonProgressTable).values({ userId, lessonId, completed: true, completedAt: new Date() });
+    await db.insert(lessonProgressTable)
+      .values({ userId, lessonId, completed: true, completedAt: new Date() })
+      .onConflictDoUpdate({
+        target: [lessonProgressTable.userId, lessonProgressTable.lessonId],
+        set: { completed: true, completedAt: new Date() },
+      });
   }
   return allDone;
 }
 
-async function awardSkillPoints(userId: string, skillKeys: string[], points: number): Promise<void> {
-  for (const key of skillKeys) {
-    if (!SKILL_KEYS.includes(key as (typeof SKILL_KEYS)[number])) continue;
-    await db.execute(sql`
-      INSERT INTO student_skill_scores (user_id, skill_key, points)
-      VALUES (${userId}, ${key}, ${points})
-      ON CONFLICT (user_id, skill_key) DO UPDATE
-        SET points = student_skill_scores.points + ${points},
-            updated_at = NOW()
-    `);
-  }
+/** The pool, or a transaction inside it — same convention as creditSkillPoints. */
+type Executor = Pick<typeof db, "execute">;
+
+async function awardSkillPoints(
+  userId: string,
+  skillKeys: string[],
+  points: number,
+  executor: Executor = db,
+): Promise<void> {
+  for (const key of skillKeys) await creditSkillPoints(userId, key, points, executor);
 }
 
 async function checkAndAwardBadges(userId: string): Promise<void> {
@@ -318,7 +355,11 @@ router.get("/lessons/:lessonId/activities", async (req: Request, res: Response) 
         }
       }
     }
-    res.json({ activities: acts, myProgress });
+    const learnerActivities = acts.map((activity) => ({
+      ...activity,
+      config: learnerSafeConfig(activity.type, activity.config),
+    }));
+    res.json({ activities: learnerActivities, myProgress });
   } catch (err) {
     req.log.error({ err }, "list activities failed");
     res.status(500).json({ error: "Failed to load activities" });
@@ -347,11 +388,24 @@ router.post("/activities/:activityId/submit", async (req: Request, res: Response
       return;
     }
 
-    // Decide initial status by activity type:
+    const mediaUrl = typeof body.mediaUrl === "string" && body.mediaUrl.trim() ? body.mediaUrl.trim() : null;
+    const payload = (body.payload && typeof body.payload === "object" && !Array.isArray(body.payload))
+      ? body.payload as Record<string, unknown>
+      : {};
+
+    // Decide initial status by activity type. Quiz and matching scores are
+    // computed here from the private answer key; client-supplied autoScore is
+    // deliberately ignored.
     //   video / text / reflection / self_assessment / drag_drop / quiz / scenario / speech_builder / challenge → completed (auto)
     //   voice_recording / video_submission / coach_feedback → pending (await trainer review)
     const TRAINER_REVIEWED: ActivityType[] = ["voice_recording", "video_submission", "coach_feedback"];
-    const initialStatus: "pending" | "completed" = TRAINER_REVIEWED.includes(act.type) ? "pending" : "completed";
+    let initialStatus: "pending" | "completed" | "needs_revision" = TRAINER_REVIEWED.includes(act.type) ? "pending" : "completed";
+    const grade = gradeAutoActivity(act.type, act.config, payload);
+    if (["quiz", "drag_drop", "self_assessment"].includes(act.type) && !grade) {
+      res.status(400).json({ error: "Invalid or incomplete activity response" });
+      return;
+    }
+    if (grade && !grade.passed) initialStatus = "needs_revision";
 
     // Compute attempt number
     const [last] = await db.select({ n: sql<number>`MAX(${activitySubmissionsTable.attemptNumber})::int` })
@@ -359,37 +413,42 @@ router.post("/activities/:activityId/submit", async (req: Request, res: Response
       .where(and(eq(activitySubmissionsTable.userId, userId), eq(activitySubmissionsTable.activityId, activityId)));
     const attemptNumber = (last?.n ?? 0) + 1;
 
-    const autoScore = typeof body.autoScore === "number" ? Math.max(0, Math.min(100, Math.round(body.autoScore))) : null;
-    const mediaUrl = typeof body.mediaUrl === "string" && body.mediaUrl.trim() ? body.mediaUrl.trim() : null;
-    const payload = (body.payload && typeof body.payload === "object") ? body.payload as Record<string, unknown> : {};
+    const autoScore = grade?.score ?? null;
 
-    const [sub] = await db.insert(activitySubmissionsTable).values({
-      userId, activityId, lessonId: act.lessonId,
-      attemptNumber, status: initialStatus, autoScore, mediaUrl, payload,
-    }).returning();
+    // The submission row and the points it earns land together or not at all.
+    // Recording the completion first and crediting after left a window where
+    // the row claimed a completion the learner was never paid for — and
+    // because the first-completion check keys off that very row, every later
+    // attempt skipped the award too. Nothing reconciles that afterwards, so
+    // the points were simply gone. workbook-reader.ts already settles its own
+    // verdict this way; this is the same fix.
+    const sub = await db.transaction(async (tx) => {
+      const [inserted] = await tx.insert(activitySubmissionsTable).values({
+        userId, activityId, lessonId: act.lessonId,
+        attemptNumber, status: initialStatus, autoScore, mediaUrl, payload,
+      }).returning();
+      if (initialStatus !== "completed") return inserted;
 
-    // If completed automatically, award skills + check progress + badges.
-    // Only award skill points the FIRST time this activity is completed for the user,
-    // to prevent farming via repeated attempts.
-    if (initialStatus === "completed") {
-      const [prior] = await db.select({ id: activitySubmissionsTable.id })
+      // Pay only for the FIRST completion, so repeated attempts cannot farm
+      // points. The row above is already inserted, so a total of exactly one
+      // completed row means this is the first ever.
+      const [completed] = await tx.select({ c: sql<number>`count(*)::int` })
         .from(activitySubmissionsTable)
         .where(and(
           eq(activitySubmissionsTable.userId, userId),
           eq(activitySubmissionsTable.activityId, activityId),
           eq(activitySubmissionsTable.status, "completed"),
-        ))
-        .limit(2); // we just inserted one, so 1 means first-ever completion
-      const isFirstCompletion = !prior || (await db.select({ c: sql<number>`count(*)::int` })
-        .from(activitySubmissionsTable)
-        .where(and(
-          eq(activitySubmissionsTable.userId, userId),
-          eq(activitySubmissionsTable.activityId, activityId),
-          eq(activitySubmissionsTable.status, "completed"),
-        )))[0]?.c === 1;
-      if (isFirstCompletion) {
-        await awardSkillPoints(userId, act.skillKeys ?? [], act.pointsReward);
+        ));
+      if ((completed?.c ?? 0) === 1) {
+        await awardSkillPoints(userId, act.skillKeys ?? [], act.pointsReward, tx);
       }
+      return inserted;
+    });
+
+    // Progress, badges and prompts are all recomputed from the rows above on
+    // every submission, so they stay outside the transaction: a failure here
+    // is picked up by the next submission rather than lost for good.
+    if (initialStatus === "completed") {
       const lessonCompleted = await recomputeLessonProgress(userId, act.lessonId);
       await checkAndAwardBadges(userId);
 
@@ -439,7 +498,7 @@ router.post("/activities/:activityId/submit", async (req: Request, res: Response
       if (lessonCompleted) {
         await awardBadgeIfEligible(userId, "lesson_completed", { lessonId: act.lessonId });
       }
-    } else {
+    } else if (initialStatus === "pending") {
       // Notify trainers of the course
       const trainers = await db.select({ userId: courseTrainersTable.userId })
         .from(courseTrainersTable).where(eq(courseTrainersTable.courseId, lesson.courseId));
@@ -448,11 +507,11 @@ router.post("/activities/:activityId/submit", async (req: Request, res: Response
           userId: t.userId, type: "submission_pending",
           titleAr: "تسليم جديد بانتظار المراجعة",
           titleEn: "New submission awaiting review",
-          link: "/instructor/reviews",
+          link: "/admin/reviews",
         });
       }
     }
-    res.json({ submission: sub, status: initialStatus });
+    res.json({ submission: sub, status: initialStatus, grade });
   } catch (err) {
     req.log.error({ err }, "submit activity failed");
     res.status(500).json({ error: "Failed to submit" });
@@ -621,7 +680,7 @@ router.get("/instructor/submissions", async (req: Request, res: Response) => {
 
   let courseIds: string[] | null = null;
   if (!isSupervisorOrAdmin(req)) {
-    courseIds = await getUserCoursesAsTrainer(userId);
+    courseIds = await trainerCourseIds(userId);
     if (courseIds.length === 0) { res.json({ submissions: [] }); return; }
   }
 
@@ -695,24 +754,32 @@ router.post("/instructor/submissions/:id/review", async (req: Request, res: Resp
   const feedbackAr = typeof body.feedbackAr === "string" ? body.feedbackAr.slice(0, 4000) : null;
   const feedbackEn = typeof body.feedbackEn === "string" ? body.feedbackEn.slice(0, 4000) : null;
 
-  const [thisReview] = await db.insert(activityReviewsTable).values({
-    submissionId: id, reviewerId, rubricScores, totalScore: total,
-    feedbackAr, feedbackEn, decision,
-  }).returning();
-
   const newStatus = decision === "pass" ? "completed" : "needs_revision";
-  await db.update(activitySubmissionsTable)
-    .set({ status: newStatus, autoScore: total })
-    .where(eq(activitySubmissionsTable.id, id));
 
-  if (decision === "pass") {
-    const [act] = await db.select().from(lessonActivitiesTable).where(eq(lessonActivitiesTable.id, sub.activityId)).limit(1);
+  // The verdict and the points it moves land together or not at all — the
+  // same rule workbook-reader.ts applies to its own reviews. Crediting after
+  // the review row committed left a pass recorded with no points behind it,
+  // and the prior-pass check keys off that row, so no later review would ever
+  // correct it.
+  const act = await db.transaction(async (tx) => {
+    const [thisReview] = await tx.insert(activityReviewsTable).values({
+      submissionId: id, reviewerId, rubricScores, totalScore: total,
+      feedbackAr, feedbackEn, decision,
+    }).returning();
+
+    await tx.update(activitySubmissionsTable)
+      .set({ status: newStatus, autoScore: total })
+      .where(eq(activitySubmissionsTable.id, id));
+
+    if (decision !== "pass") return null;
+
+    const [activity] = await tx.select().from(lessonActivitiesTable).where(eq(lessonActivitiesTable.id, sub.activityId)).limit(1);
     // Dedupe: only award skill points the first time the student gets a passing
     // review for this activity. Look for any earlier activity_reviews row with
     // decision=pass on a submission belonging to (userId, activityId).
     // Compare against the just-inserted review's own id (NOT the submission id)
     // so we exclude this very review when checking for any prior passing review.
-    const [priorPass] = await db.select({ id: activityReviewsTable.id })
+    const [priorPass] = await tx.select({ id: activityReviewsTable.id })
       .from(activityReviewsTable)
       .innerJoin(activitySubmissionsTable, eq(activitySubmissionsTable.id, activityReviewsTable.submissionId))
       .where(and(
@@ -723,8 +790,14 @@ router.post("/instructor/submissions/:id/review", async (req: Request, res: Resp
       ))
       .limit(1);
     if (!priorPass) {
-      await awardSkillPoints(sub.userId, act?.skillKeys ?? [], act?.pointsReward ?? 10);
+      await awardSkillPoints(sub.userId, activity?.skillKeys ?? [], activity?.pointsReward ?? 10, tx);
     }
+    return activity ?? null;
+  });
+
+  // Progress and badges recompute from the rows above, so they stay outside
+  // the transaction; the next review picks up anything that fails here.
+  if (decision === "pass") {
     const lessonNowComplete = await recomputeLessonProgress(sub.userId, sub.lessonId);
     await checkAndAwardBadges(sub.userId);
     // Little Speaker: "صوت واضح" after 3 passed voice_recording reviews.

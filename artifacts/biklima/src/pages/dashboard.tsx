@@ -8,8 +8,12 @@ import { Input } from "@/components/ui/input";
 import { PhoneInput } from "@/components/phone-input";
 import { useMe } from "@/hooks/use-me";
 import { AppShell } from "@/components/app-shell";
+import { PlatformIntro } from "@/components/platform-intro";
+import { StudentTodayOverview } from "@/components/dashboard/student-today-overview";
+import { StudentOnboarding } from "@/components/dashboard/student-onboarding";
 import { SkillsAndBadgesSection } from "@/components/skills-section";
 import { useLang } from "@/hooks/useLang";
+import { formatMoney } from "@/lib/site-config";
 import {
   useMyCourses,
   useMyNextLesson,
@@ -29,7 +33,6 @@ import {
 const StudentAssignmentsTab = lazy(() => import("@/components/student-assignments-tab"));
 const StudentCertificatesTab = lazy(() => import("@/components/dashboard/student-certificates-tab"));
 const StudentAchievementsTab = lazy(() => import("@/components/dashboard/student-achievements-tab"));
-const StudentEvaluationsTab = lazy(() => import("@/components/dashboard/student-evaluations-tab"));
 const StudentWorkbooksTab = lazy(() => import("@/components/dashboard/student-workbooks-tab"));
 const StudentLiveSessionsTab = lazy(() => import("@/components/dashboard/student-live-sessions-tab"));
 const StudentMessagesTab = lazy(() => import("@/components/dashboard/student-messages-tab"));
@@ -38,7 +41,7 @@ const StudentFamilyTab = lazy(() => import("@/components/dashboard/student-famil
 function TabSuspenseFallback() {
   return (
     <Card className="rounded-2xl">
-      <CardContent className="p-6 md:p-8 flex justify-center py-10">
+      <CardContent className="p-4 py-8 md:p-8 md:py-10 flex justify-center">
         <div className="animate-spin w-6 h-6 border-4 border-primary border-t-transparent rounded-full" />
       </CardContent>
     </Card>
@@ -95,7 +98,6 @@ const dashT = {
       orders: "طلباتي",
       schedule: "الجدول الزمني",
       assignments: "الواجبات",
-      evaluations: "تقييمات الخطاب",
       certificates: "شهاداتي واعتماداتي",
       achievements: "إنجازاتي",
       skills: "مهاراتي وشاراتي",
@@ -130,7 +132,7 @@ const dashT = {
       passwordChanged: "تم تغيير كلمة المرور ✓",
       passwordError: "كلمة المرور الحالية غير صحيحة",
       passwordMismatch: "كلمتا المرور غير متطابقتين",
-      passwordMinLen: "كلمة المرور يجب أن تكون 6 أحرف على الأقل",
+      passwordMinLen: "كلمة المرور يجب أن تكون 10 أحرف على الأقل",
     },
     courses: {
       heading: "الدورات المسجلة",
@@ -175,7 +177,6 @@ const dashT = {
       orders: "My Orders",
       schedule: "Schedule",
       assignments: "Assignments",
-      evaluations: "Speech Evaluations",
       certificates: "My Certificates",
       achievements: "My Achievements",
       skills: "Skills & Badges",
@@ -210,7 +211,7 @@ const dashT = {
       passwordChanged: "Password changed ✓",
       passwordError: "Current password is incorrect",
       passwordMismatch: "Passwords do not match",
-      passwordMinLen: "Password must be at least 6 characters",
+      passwordMinLen: "Password must be at least 10 characters",
     },
     courses: {
       heading: "Enrolled Courses",
@@ -254,7 +255,6 @@ const tabIcons = {
   orders: ShoppingCart,
   schedule: Calendar,
   assignments: ClipboardList,
-  evaluations: Mic,
   certificates: ShieldCheck,
   achievements: Award,
   skills: Sparkles,
@@ -265,7 +265,25 @@ const tabIcons = {
   family: Users,
 };
 
-type Tab = "account" | "courses" | "orders" | "schedule" | "assignments" | "evaluations" | "certificates" | "achievements" | "skills" | "workbooks" | "continue" | "live" | "messages" | "family";
+type Tab = "account" | "courses" | "orders" | "schedule" | "assignments" | "certificates" | "achievements" | "skills" | "workbooks" | "continue" | "live" | "messages" | "family";
+
+type DashboardSection = "home" | "learning" | "activities" | "messages" | "account";
+
+const dashboardSections: Array<{ key: DashboardSection; tabs: Tab[]; icon: typeof Home }> = [
+  { key: "home", tabs: ["courses"], icon: Home },
+  { key: "learning", tabs: ["continue", "workbooks", "certificates", "achievements", "skills"], icon: BookOpen },
+  { key: "activities", tabs: ["live", "assignments", "schedule"], icon: ClipboardList },
+  { key: "messages", tabs: ["messages"], icon: MessageCircle },
+  { key: "account", tabs: ["account", "family", "orders"], icon: User },
+];
+
+const dashboardSectionLabels: Record<DashboardSection, { ar: string; en: string }> = {
+  home: { ar: "الرئيسية", en: "Home" },
+  learning: { ar: "تعلّمي", en: "My learning" },
+  activities: { ar: "الجلسات والمهام", en: "Sessions & tasks" },
+  messages: { ar: "الرسائل", en: "Messages" },
+  account: { ar: "حسابي", en: "My account" },
+};
 
 type NextLessonData = {
   courseId: string;
@@ -355,7 +373,7 @@ function AccountTab({ apiBase, lang, t, user }: { apiBase: string; lang: Lang; t
   const changePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwMsg(null);
-    if (newPassword.length < 6) {
+    if (newPassword.length < 10) {
       setPwMsg({ type: "err", text: t.account.passwordMinLen });
       return;
     }
@@ -394,7 +412,7 @@ function AccountTab({ apiBase, lang, t, user }: { apiBase: string; lang: Lang; t
   return (
     <div className="space-y-6">
       <Card className="rounded-2xl">
-        <CardContent className="p-6 md:p-8">
+        <CardContent className="p-4 md:p-8">
           <h3 className="font-bold text-xl mb-6 flex items-center gap-2">
             <User className="w-5 h-5 text-primary" />
             {t.account.heading}
@@ -462,7 +480,7 @@ function AccountTab({ apiBase, lang, t, user }: { apiBase: string; lang: Lang; t
       </Card>
 
       <Card className="rounded-2xl">
-        <CardContent className="p-6 md:p-8">
+        <CardContent className="p-4 md:p-8">
           <h3 className="font-bold text-xl mb-6 flex items-center gap-2">
             <KeyRound className="w-5 h-5 text-primary" />
             {t.account.passwordHeading}
@@ -474,11 +492,11 @@ function AccountTab({ apiBase, lang, t, user }: { apiBase: string; lang: Lang; t
             </div>
             <div className="space-y-1">
               <label htmlFor="new-password" className="text-xs text-muted-foreground font-medium">{t.account.newPassword}</label>
-              <Input id="new-password" type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="rounded-xl" required minLength={6} data-testid="input-new-password" />
+              <Input id="new-password" type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="rounded-xl" required minLength={10} data-testid="input-new-password" />
             </div>
             <div className="space-y-1">
               <label htmlFor="confirm-new-password" className="text-xs text-muted-foreground font-medium">{t.account.confirmNewPassword}</label>
-              <Input id="confirm-new-password" type="password" autoComplete="new-password" value={confirmNewPassword} onChange={(e) => setConfirmNewPassword(e.target.value)} className="rounded-xl" required minLength={6} data-testid="input-confirm-new-password" />
+              <Input id="confirm-new-password" type="password" autoComplete="new-password" value={confirmNewPassword} onChange={(e) => setConfirmNewPassword(e.target.value)} className="rounded-xl" required minLength={10} data-testid="input-confirm-new-password" />
             </div>
             <div className="flex items-center gap-3 pt-1">
               <Button type="submit" disabled={pwSaving || !currentPassword || !newPassword} className="rounded-full bg-primary text-white gap-2" data-testid="button-change-password">
@@ -515,12 +533,12 @@ function ScheduleTab({ lang, t, courses }: { lang: Lang; t: typeof dashT.ar; cou
   if (sorted.length === 0) {
     return (
       <Card className="rounded-2xl">
-        <CardContent className="p-6 md:p-8">
+        <CardContent className="p-4 md:p-8">
           <h3 className="font-bold text-xl mb-6 flex items-center gap-2">
             <Calendar className="w-5 h-5 text-primary" />
             {t.schedule.heading}
           </h3>
-          <div className="text-center py-16 space-y-4">
+          <div className="text-center py-8 md:py-16 space-y-4">
             <div className="w-20 h-20 bg-primary/10 rounded-full flex items-center justify-center mx-auto">
               <Clock className="w-10 h-10 text-primary/50" />
             </div>
@@ -533,7 +551,7 @@ function ScheduleTab({ lang, t, courses }: { lang: Lang; t: typeof dashT.ar; cou
 
   return (
     <Card className="rounded-2xl">
-      <CardContent className="p-6 md:p-8">
+      <CardContent className="p-4 md:p-8">
         <h3 className="font-bold text-xl mb-2 flex items-center gap-2">
           <Calendar className="w-5 h-5 text-primary" />
           {t.schedule.heading}
@@ -694,11 +712,11 @@ function CourseAttendanceLine({
 function VideoEmbed({ url }: { url: string }) {
   const ytId = getYouTubeId(url);
   if (ytId) {
-    return <iframe src={`https://www.youtube.com/embed/${ytId}?rel=0`} className="w-full aspect-video rounded-xl" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowFullScreen />;
+    return <iframe title="فيديو من مكتبة الطالب" src={`https://www.youtube.com/embed/${ytId}?rel=0`} className="w-full aspect-video rounded-xl" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowFullScreen />;
   }
   const vimeoId = getVimeoId(url);
   if (vimeoId) {
-    return <iframe src={`https://player.vimeo.com/video/${vimeoId}`} className="w-full aspect-video rounded-xl" allow="autoplay; fullscreen" allowFullScreen />;
+    return <iframe title="فيديو من مكتبة الطالب" src={`https://player.vimeo.com/video/${vimeoId}`} className="w-full aspect-video rounded-xl" allow="autoplay; fullscreen" allowFullScreen />;
   }
   return <div className="w-full aspect-video rounded-xl bg-muted flex items-center justify-center text-muted-foreground"><Video className="w-10 h-10" /></div>;
 }
@@ -738,8 +756,16 @@ type LmsOrderData = {
   courseTitleAr: string | null;
   courseTitleEn: string | null;
   amount: number | null;
+  originalAmount: number | null;
+  discountAmount: number;
+  discountCode: string | null;
+  deliveryFormat: string | null;
   currency: string;
   status: string;
+  paymentProvider: string | null;
+  paidAt: string | null;
+  refundedAt: string | null;
+  refundAmount: number;
   paymentNotes: string | null;
   createdAt: string;
 };
@@ -779,7 +805,7 @@ export default function Dashboard() {
   const readTabFromUrl = (): Tab => {
     if (typeof window === "undefined") return "account";
     const t = new URLSearchParams(window.location.search).get("tab");
-    const allowed: Tab[] = ["account", "courses", "orders", "assignments", "evaluations", "certificates", "achievements", "schedule", "skills", "workbooks", "continue", "live", "messages", "family"];
+    const allowed: Tab[] = ["account", "courses", "orders", "assignments", "certificates", "achievements", "schedule", "skills", "workbooks", "continue", "live", "messages", "family"];
     return (allowed as string[]).includes(t ?? "") ? (t as Tab) : "courses";
   };
   const [activeTab, setActiveTab] = useState<Tab>(readTabFromUrl());
@@ -938,7 +964,7 @@ export default function Dashboard() {
   // Spec order: Courses · Continue · Assignments · Speech Evaluations ·
   // Workbooks · Certificates · Orders · Schedule · Account.
   // Achievements/skills are kept after certificates so badges still show.
-  const allTabs: Tab[] = ["courses", "continue", "live", "messages", "assignments", "evaluations", "workbooks", "certificates", "achievements", "skills", "family", "orders", "schedule", "account"];
+  const allTabs: Tab[] = ["courses", "continue", "live", "messages", "assignments", "workbooks", "certificates", "achievements", "skills", "family", "orders", "schedule", "account"];
   // Hide tabs we know are empty from parent-level data. Tabs that fetch
   // their own data (assignments/evaluations/certificates/achievements/
   // skills/schedule/account) stay visible — each renders its own warm
@@ -958,6 +984,22 @@ export default function Dashboard() {
   const visibleTabs: Tab[] = dataLoading
     ? allTabs.filter((tab) => tab !== "continue")
     : tabs;
+
+  const visibleSections = dashboardSections
+    .map((section) => ({ ...section, tabs: section.tabs.filter((tab) => visibleTabs.includes(tab)) }))
+    .filter((section) => section.tabs.length > 0);
+  const activeSection = visibleSections.find((section) => section.tabs.includes(activeTab)) ?? visibleSections[0];
+
+  const selectDashboardTab = (tab: Tab) => {
+    setActiveTab(tab);
+    setViewingCourse(null);
+    setActiveLesson(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", tab);
+      window.history.replaceState({}, "", url.toString());
+    } catch {}
+  };
 
   // If the current tab becomes hidden (e.g., user landed on ?tab=continue
   // but has no in-progress lesson), rebase to the first visible tab and
@@ -982,14 +1024,14 @@ export default function Dashboard() {
 
   const statusLabel = (s: string) => {
     const labels: Record<string, Record<string, string>> = {
-      ar: { pending: "قيد المراجعة", approved: "مقبول", rejected: "مرفوض", confirmed: "مؤكد", shipped: "تم الشحن", delivered: "تم التوصيل", paid: "مدفوع", cancelled: "ملغى" },
-      en: { pending: "Pending", approved: "Approved", rejected: "Rejected", confirmed: "Confirmed", shipped: "Shipped", delivered: "Delivered", paid: "Paid", cancelled: "Cancelled" },
+      ar: { pending: "قيد المراجعة", awaiting_payment: "بانتظار الدفع", approved: "مقبول", rejected: "مرفوض", confirmed: "مؤكد", shipped: "تم الشحن", delivered: "تم التوصيل", paid: "مدفوع", failed: "فشل الدفع", expired: "منتهي", partially_refunded: "مسترد جزئياً", refunded: "مسترد", cancelled: "ملغى" },
+      en: { pending: "Pending", awaiting_payment: "Awaiting payment", approved: "Approved", rejected: "Rejected", confirmed: "Confirmed", shipped: "Shipped", delivered: "Delivered", paid: "Paid", failed: "Payment failed", expired: "Expired", partially_refunded: "Partially refunded", refunded: "Refunded", cancelled: "Cancelled" },
     };
     return labels[lang]?.[s] || s;
   };
 
   const statusColor = (s: string) => {
-    const c: Record<string, string> = { pending: "bg-amber-100 text-amber-800", approved: "bg-green-100 text-green-800", rejected: "bg-red-100 text-red-800", confirmed: "bg-blue-100 text-blue-800", shipped: "bg-purple-100 text-purple-800", delivered: "bg-green-100 text-green-800", paid: "bg-green-100 text-green-800", cancelled: "bg-red-100 text-red-800" };
+    const c: Record<string, string> = { pending: "bg-amber-100 text-amber-800", awaiting_payment: "bg-amber-100 text-amber-800", approved: "bg-green-100 text-green-800", rejected: "bg-red-100 text-red-800", confirmed: "bg-blue-100 text-blue-800", shipped: "bg-purple-100 text-purple-800", delivered: "bg-green-100 text-green-800", paid: "bg-green-100 text-green-800", failed: "bg-red-100 text-red-800", expired: "bg-gray-100 text-gray-800", partially_refunded: "bg-orange-100 text-orange-800", refunded: "bg-orange-100 text-orange-800", cancelled: "bg-red-100 text-red-800" };
     return c[s] || "bg-gray-100 text-gray-800";
   };
 
@@ -1136,7 +1178,7 @@ export default function Dashboard() {
               );
             })}
             {currentCourse.lessons.length === 0 && (
-              <div className="text-center py-12 text-muted-foreground">
+              <div className="text-center py-8 md:py-12 text-muted-foreground">
                 <Video className="w-10 h-10 mx-auto mb-3 opacity-30" />
                 <p>{isRtl ? "لم تُضَف دروس بعد" : "No lessons added yet"}</p>
               </div>
@@ -1152,13 +1194,20 @@ export default function Dashboard() {
       containerClassName=""
       breadcrumb={[{ label: lang === "ar" ? "منصتي" : "My Platform" }]}
     >
-      <div className="container mx-auto px-4 py-8">
+      <div className="container mx-auto px-4 py-8 pb-28 md:pb-8">
         <div className="mb-6">
-          <h2 className="text-2xl font-bold">{t.welcome}، {user?.firstName || user?.email} 👋</h2>
+          <PlatformIntro
+            tone="learner"
+            eyebrow={isRtl ? "رحلتك في بكلمة" : "Your Bikalima journey"}
+            title={<>{t.welcome}، {user?.firstName || user?.email}</>}
+            description={isRtl ? "خطوتك التالية وإنجازاتك وموعدك القادم في مكان واحد." : "Your next step, progress, and upcoming session in one place."}
+            icon={<Sparkles />}
+            compact
+          />
         </div>
 
-        {/* Hero "أكمل التعلم" CTA — visible on every tab */}
-        {dataLoading ? (
+        {/* The learning hero belongs to the home/continue experience, not every utility page. */}
+        {(activeTab === "courses" || activeTab === "continue") && (dataLoading ? (
           <div
             className="mb-6 rounded-2xl border border-border bg-card p-5 md:p-6 animate-pulse"
             data-testid="hero-skeleton"
@@ -1234,7 +1283,7 @@ export default function Dashboard() {
               </Button>
             </div>
           </div>
-        ) : null}
+        ) : null)}
 
         {meUser && meUser.emailVerified === false && (
           <div
@@ -1273,34 +1322,29 @@ export default function Dashboard() {
           </div>
         )}
 
+        {activeTab === "courses" && !dataLoading && courses.length > 0 && <StudentOnboarding lang={lang} userId={userId} />}
+        {activeTab === "courses" && <StudentTodayOverview lang={lang} onSelect={selectDashboardTab} />}
+
         <div className="flex flex-col md:flex-row gap-6">
-          <nav className="md:w-64 shrink-0">
-            <div className="bg-card rounded-2xl border border-border p-2 space-y-1 sticky top-24">
-              {visibleTabs.map((tab) => {
-                const Icon = tabIcons[tab];
+          <nav className="hidden md:block md:w-64 shrink-0" aria-label={isRtl ? "أقسام منصة الطالب" : "Learner platform sections"}>
+            <div className="bg-card rounded-2xl border border-border p-2 space-y-1 sticky top-20">
+              {visibleSections.map((section) => {
+                const Icon = section.icon;
+                const isActive = activeSection?.key === section.key;
                 return (
                   <button
-                    key={tab}
-                    data-testid={`dashboard-tab-${tab}`}
-                    onClick={() => {
-                      setActiveTab(tab);
-                      setViewingCourse(null);
-                      setActiveLesson(null);
-                      try {
-                        const url = new URL(window.location.href);
-                        url.searchParams.set("tab", tab);
-                        window.history.replaceState({}, "", url.toString());
-                      } catch {}
-                    }}
+                    key={section.key}
+                    data-testid={`dashboard-section-${section.key}`}
+                    onClick={() => selectDashboardTab(section.tabs[0])}
                     className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all text-start ${
-                      activeTab === tab
+                      isActive
                         ? "bg-primary text-white font-bold shadow-md"
                         : "hover:bg-secondary text-foreground"
                     }`}
                   >
                     <Icon className="w-5 h-5 shrink-0" />
-                    <span>{t.tabs[tab]}</span>
-                    <ChevronRight className={`w-4 h-4 ms-auto ${isRtl ? "rotate-180" : ""} ${activeTab === tab ? "opacity-100" : "opacity-30"}`} />
+                    <span>{dashboardSectionLabels[section.key][lang]}</span>
+                    <ChevronRight className={`w-4 h-4 ms-auto ${isRtl ? "rotate-180" : ""} ${isActive ? "opacity-100" : "opacity-30"}`} />
                   </button>
                 );
               })}
@@ -1318,7 +1362,26 @@ export default function Dashboard() {
             </div>
           </nav>
 
-          <main className="flex-1 min-w-0">
+          <section className="flex-1 min-w-0" aria-label={isRtl ? "محتوى منصة الطالب" : "Learner workspace content"}>
+            {activeSection && activeSection.tabs.length > 1 && (
+              <nav className="mb-4 flex gap-2 overflow-x-auto rounded-2xl border border-border bg-card p-2" aria-label={isRtl ? "تفاصيل القسم" : "Section pages"}>
+                {activeSection.tabs.map((tab) => {
+                  const Icon = tabIcons[tab];
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      data-testid={`dashboard-tab-${tab}`}
+                      onClick={() => selectDashboardTab(tab)}
+                      className={`flex min-h-10 shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${activeTab === tab ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
+                    >
+                      <Icon className="h-4 w-4" />
+                      {t.tabs[tab]}
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
             {activeTab === "account" && (
               <AccountTab apiBase={apiBase} lang={lang} t={t} user={user} />
             )}
@@ -1343,13 +1406,13 @@ export default function Dashboard() {
 
             {activeTab === "courses" && (
               <Card className="rounded-2xl">
-                <CardContent className="p-6 md:p-8">
+                <CardContent className="p-4 md:p-8">
                   <h3 className="font-bold text-xl mb-6 flex items-center gap-2">
                     <BookOpen className="w-5 h-5 text-primary" />
                     {t.courses.heading}
                   </h3>
                   {dataLoading ? (
-                    <div className="py-12 text-center"><div className="animate-spin w-6 h-6 border-3 border-primary border-t-transparent rounded-full mx-auto" /></div>
+                    <div className="py-8 text-center md:py-12"><div className="animate-spin w-6 h-6 border-3 border-primary border-t-transparent rounded-full mx-auto" /></div>
                   ) : courses.length > 0 ? (
                     <div className="space-y-3">
                       {courses.map(course => {
@@ -1410,7 +1473,7 @@ export default function Dashboard() {
                       })}
                     </div>
                   ) : (
-                    <div className="text-center py-16 space-y-4">
+                    <div className="text-center py-8 md:py-16 space-y-4">
                       <div className="w-20 h-20 bg-primary/10 rounded-full flex items-center justify-center mx-auto">
                         <BookOpen className="w-10 h-10 text-primary/50" />
                       </div>
@@ -1448,7 +1511,7 @@ export default function Dashboard() {
               <div className="space-y-6">
                 {/* LMS Course Orders */}
                 <Card className="rounded-2xl">
-                  <CardContent className="p-6 md:p-8">
+                  <CardContent className="p-4 md:p-8">
                     <h3 className="font-bold text-xl mb-6 flex items-center gap-2">
                       <BookOpen className="w-5 h-5 text-primary" />
                       {isRtl ? "طلبات الدورات" : "Course Orders"}
@@ -1461,11 +1524,16 @@ export default function Dashboard() {
                           <div key={o.id} className="flex items-center justify-between bg-muted/30 border border-border/40 rounded-xl p-4">
                             <div className="flex-1 min-w-0">
                               <p className="font-medium truncate">{isRtl ? (o.courseTitleAr || "—") : (o.courseTitleEn || o.courseTitleAr || "—")}</p>
-                              <p className="text-xs text-muted-foreground mt-1">{new Date(o.createdAt).toLocaleDateString(isRtl ? "ar-SA" : undefined)}</p>
+                              <p className="text-xs text-muted-foreground mt-1">
+                                {new Date(o.createdAt).toLocaleDateString(isRtl ? "ar-SA" : undefined)}
+                                {o.deliveryFormat ? ` · ${o.deliveryFormat === "recorded" ? (isRtl ? "مسجلة" : "Recorded") : o.deliveryFormat === "zoom" ? (isRtl ? "زووم" : "Zoom") : (isRtl ? "مدمجة" : "Blended")}` : ""}
+                              </p>
+                              {o.discountAmount > 0 && <p className="text-xs text-emerald-700 mt-0.5">{isRtl ? `وفّرت ${o.discountAmount} ${o.currency}` : `You saved ${o.discountAmount} ${o.currency}`}</p>}
+                              {o.refundAmount > 0 && <p className="text-xs text-orange-700 mt-0.5">{isRtl ? `مبلغ مسترد: ${o.refundAmount} ${o.currency}` : `Refunded: ${o.refundAmount} ${o.currency}`}</p>}
                               {o.paymentNotes && <p className="text-xs text-muted-foreground mt-0.5 truncate">{o.paymentNotes}</p>}
                             </div>
                             <div className="flex items-center gap-3 ms-4 shrink-0">
-                              {o.amount && <span className="font-bold text-primary text-sm">{o.amount} JOD</span>}
+                              {o.amount && <span className="font-bold text-primary text-sm">{formatMoney(o.amount)} JOD</span>}
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${statusColor(o.status)}`}>{statusLabel(o.status)}</span>
                             </div>
                           </div>
@@ -1485,7 +1553,7 @@ export default function Dashboard() {
 
                 {/* Workbook Orders */}
                 <Card className="rounded-2xl">
-                  <CardContent className="p-6 md:p-8">
+                  <CardContent className="p-4 md:p-8">
                     <h3 className="font-bold text-xl mb-6 flex items-center gap-2">
                       <ShoppingCart className="w-5 h-5 text-primary" />
                       {isRtl ? "طلبات الكراسات" : "Workbook Orders"}
@@ -1509,7 +1577,7 @@ export default function Dashboard() {
                                 <td className="py-3 px-3 font-medium">#{idx + 1}</td>
                                 <td className="py-3 px-3">{o.workbookId}</td>
                                 <td className="py-3 px-3">{o.format === "pdf" ? (isRtl ? "رقمية" : "PDF") : (isRtl ? "مطبوعة" : "Print")}</td>
-                                <td className="py-3 px-3 font-bold">{o.totalPrice} JOD</td>
+                                <td className="py-3 px-3 font-bold">{formatMoney(o.totalPrice)} JOD</td>
                                 <td className="py-3 px-3"><span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${statusColor(o.status)}`}>{statusLabel(o.status)}</span></td>
                                 <td className="py-3 px-3 text-muted-foreground text-xs">{new Date(o.createdAt).toLocaleDateString(isRtl ? "ar-SA" : undefined)}</td>
                               </tr>
@@ -1529,12 +1597,6 @@ export default function Dashboard() {
                   </CardContent>
                 </Card>
               </div>
-            )}
-
-            {activeTab === "evaluations" && (
-              <Suspense fallback={<TabSuspenseFallback />}>
-                <StudentEvaluationsTab lang={lang} />
-              </Suspense>
             )}
 
             {activeTab === "assignments" && (
@@ -1561,7 +1623,7 @@ export default function Dashboard() {
 
             {activeTab === "skills" && (
               <Card className="rounded-2xl">
-                <CardContent className="p-6 md:p-8">
+                <CardContent className="p-4 md:p-8">
                   <h3 className="font-bold text-xl mb-6 flex items-center gap-2">
                     <Award className="w-5 h-5 text-primary" />
                     {t.tabs.skills}
@@ -1573,7 +1635,7 @@ export default function Dashboard() {
 
             {activeTab === "continue" && (
               <Card className="rounded-2xl" data-testid="continue-tab">
-                <CardContent className="p-6 md:p-8 space-y-4">
+                <CardContent className="p-4 md:p-8 space-y-4">
                   <h3 className="font-bold text-xl flex items-center gap-2">
                     <Play className="w-5 h-5 text-primary" />
                     {t.tabs.continue}
@@ -1647,12 +1709,36 @@ export default function Dashboard() {
                 <StudentWorkbooksTab lang={lang} heading={t.tabs.workbooks} />
               </Suspense>
             )}
-          </main>
+          </section>
         </div>
+
+        <nav
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 px-2 pb-[max(.5rem,env(safe-area-inset-bottom))] pt-2 shadow-[0_-8px_24px_-18px_rgba(0,0,0,.45)] backdrop-blur-xl md:hidden"
+          aria-label={isRtl ? "التنقل الرئيسي في منصة الطالب" : "Learner platform primary navigation"}
+        >
+          <div className="mx-auto grid max-w-lg grid-cols-5 gap-1">
+            {visibleSections.map((section) => {
+              const Icon = section.icon;
+              const isActive = activeSection?.key === section.key;
+              return (
+                <button
+                  key={section.key}
+                  type="button"
+                  onClick={() => selectDashboardTab(section.tabs[0])}
+                  className={`flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[10px] font-bold transition-colors ${isActive ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
+                  aria-current={isActive ? "page" : undefined}
+                >
+                  <Icon className="h-5 w-5" />
+                  <span className="max-w-full truncate">{dashboardSectionLabels[section.key][lang]}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
       </div>
       {errorToast && (
         <div
-          className={`fixed bottom-6 ${isRtl ? "right-6" : "left-6"} z-50 max-w-sm rounded-2xl shadow-lg border border-rose-200 bg-rose-50 p-4 flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4`}
+          className={`fixed bottom-24 md:bottom-6 ${isRtl ? "right-4 md:right-6" : "left-4 md:left-6"} z-50 max-w-sm rounded-2xl shadow-lg border border-rose-200 bg-rose-50 p-4 flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4`}
           role="alert"
           data-testid="dashboard-error-toast"
         >
@@ -1683,7 +1769,7 @@ export default function Dashboard() {
         const Icon = BADGE_TOAST_ICONS[badgeToast.icon] ?? Award;
         return (
           <div
-            className={`fixed bottom-6 ${isRtl ? "left-6" : "right-6"} z-50 max-w-sm rounded-2xl shadow-lg border border-border bg-card p-4 flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4`}
+            className={`fixed bottom-24 md:bottom-6 ${isRtl ? "left-4 md:left-6" : "right-4 md:right-6"} z-50 max-w-sm rounded-2xl shadow-lg border border-border bg-card p-4 flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4`}
             role="status"
             data-testid="badge-toast"
           >

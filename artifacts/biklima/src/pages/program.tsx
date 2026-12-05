@@ -1,13 +1,40 @@
 import { useEffect, useMemo, useState } from "react";
+import { apiFetch } from "@/lib/api-fetch";
+import { ProgramProof } from "@/components/program-proof";
+import {
+  useStructuredData,
+  graph,
+  courseGraph,
+  faqPage,
+  breadcrumbList,
+} from "@/hooks/use-structured-data";
 import { useRoute, useLocation } from "wouter";
 import {
-  ArrowLeft, ArrowRight, Clock, Calendar, Users, Target,
-  CheckCircle2, BookOpen, Sparkles, MessageSquare,
-  Share2, Check, Layers, FileText, Ticket, Building2,
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Building2,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Download,
+  FileText,
+  Layers,
+  Library,
+  MessageSquare,
+  Share2,
+  Sparkles,
+  Target,
+  Ticket,
+  Trophy,
+  Users,
+  Users2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { programs, getLocalizedProgram, RECORDED_PRICES, WORKBOOK_FACTS } from "@/programsData";
+import { programs, getLocalizedProgram, RECORDED_PRICES } from "@/programsData";
 import { AppShell } from "@/components/app-shell";
 import { useLang } from "@/hooks/useLang";
 import { T as Translations } from "@/translations";
@@ -26,20 +53,32 @@ import {
   FAQSection, getCoursePageData, type DbLesson,
 } from "./course-components";
 
+// A wash laid over the photograph, not a replacement for it. The stops stay
+// deep enough on the text side to keep white legible and lift towards the
+// far corner so the image reads through.
 const HERO_GRADIENT: Record<string, string> = {
-  core: "from-primary via-primary/90 to-primary/70",
-  tot: "from-amber-800 via-amber-700 to-amber-600",
-  teachers: "from-teal-800 via-teal-700 to-teal-600",
-  children: "from-sky-800 via-sky-700 to-sky-600",
+  core: "from-primary via-primary/85 to-primary/55",
+  tot: "from-amber-900 via-amber-800/85 to-amber-700/55",
+  teachers: "from-teal-900 via-teal-800/85 to-teal-700/55",
+  children: "from-sky-900 via-sky-800/85 to-sky-700/55",
 };
 
 const ADMIN_EMAIL = "info@bikalima.com";
 
 type TabId = "overview" | "audience" | "outcomes" | "modules" | "workbook" | "booking" | "faq";
-const TAB_ORDER: TabId[] = ["overview", "audience", "outcomes", "modules", "workbook", "booking", "faq"];
+// Five tabs, not seven. "Who it's for" reads as part of the overview, and
+// the workbook is one of the materials a module ships with rather than a
+// destination of its own. Both old ids still resolve so shared links and
+// bookmarks land on the tab that absorbed them.
+const TAB_ORDER: TabId[] = ["overview", "outcomes", "modules", "booking", "faq"];
+const MERGED_TABS: Record<string, TabId> = { audience: "overview", workbook: "modules" };
 
 function isInternalHash(h: string): h is TabId {
-  return (TAB_ORDER as string[]).includes(h);
+  return (TAB_ORDER as string[]).includes(h) || h in MERGED_TABS;
+}
+
+function resolveTab(h: string): TabId {
+  return MERGED_TABS[h] ?? (h as TabId);
 }
 
 export default function ProgramPage() {
@@ -54,7 +93,25 @@ export default function ProgramPage() {
   const programId = SLUG_TO_PROGRAM_ID[slug];
   const program = programs.find((p) => p.id === programId);
   const courseData = programId ? getCoursePageData(programId) : undefined;
-  const workbookFacts = programId ? WORKBOOK_FACTS[programId] : undefined;
+
+  // The workbook's sample PDF is the one thing a visitor can hold before
+  // paying, so it is worth a request of its own. Failure is silent: no sample
+  // simply means no button, never a broken page.
+  const [samplePdfUrl, setSamplePdfUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!programId) return;
+    let cancelled = false;
+    apiFetch("/workbooks-cms")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.workbooks) return;
+        const match = (data.workbooks as Array<{ linkedProgramId: string | null; samplePdfUrl: string | null }>)
+          .find((w) => w.linkedProgramId === programId && w.samplePdfUrl);
+        setSamplePdfUrl(match?.samplePdfUrl ?? null);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [programId]);
   const dbLessons: DbLesson[] = useMemo(() => [], []);
   const [shareCopied, setShareCopied] = useState(false);
 
@@ -66,7 +123,7 @@ export default function ProgramPage() {
   const initialTab: TabId = (() => {
     if (typeof window === "undefined") return "overview";
     const h = window.location.hash.replace(/^#/, "");
-    return isInternalHash(h) ? h : "overview";
+    return isInternalHash(h) ? resolveTab(h) : "overview";
   })();
   const [activeTab, setActiveTab] = useState<TabId>(initialTab);
 
@@ -114,6 +171,7 @@ export default function ProgramPage() {
     ogImage: program?.image,
   });
 
+
   if (!program) {
     return (
       <AppShell containerClassName="flex-1 flex items-center justify-center p-8">
@@ -127,6 +185,32 @@ export default function ProgramPage() {
 
   const loc = getLocalizedProgram(program, lang);
   const price = RECORDED_PRICES[programId as keyof typeof RECORDED_PRICES];
+
+  // Course + Offer put the price and duration in a Google result; FAQPage is
+  // emitted only when the questions are genuinely rendered on this page, which
+  // is Google's own condition for the rich result.
+  useStructuredData(
+    program && pageLoc
+      ? graph(
+          courseGraph({
+            name: pageLoc.shortTitle ?? pageLoc.title,
+            description: pageLoc.hook ?? pageLoc.description,
+            path: `/programs/${slug}`,
+            hours: program.hours,
+            sessions: program.sessions,
+            priceJod: typeof price === "number" ? price : null,
+            inLanguage: lang,
+            image: program.image,
+          }),
+          courseData?.faqItems?.length ? faqPage(courseData.faqItems) : null,
+          breadcrumbList([
+            { name: lang === "ar" ? "الرئيسية" : "Home", path: "/" },
+            { name: lang === "ar" ? "البرامج" : "Programs", path: "/programs" },
+            { name: pageLoc.shortTitle ?? pageLoc.title },
+          ]),
+        )
+      : null,
+  );
   const heroGradient = HERO_GRADIENT[programId] || "from-primary to-primary/80";
   const isSchoolsOnly = programId === "children";
   const courseSlug = PROGRAM_SLUGS[programId];
@@ -190,8 +274,9 @@ export default function ProgramPage() {
 
   const onTabChange = (next: string) => {
     if (!isInternalHash(next)) return;
-    setActiveTab(next);
-    trackTabChange(programId, next);
+    const tab = resolveTab(next);
+    setActiveTab(tab);
+    trackTabChange(programId, tab);
   };
 
   // Reusable button blocks
@@ -235,16 +320,33 @@ export default function ProgramPage() {
       ]}
     >
       {/* ── HERO ── */}
-      <section className={`relative bg-gradient-to-br ${heroGradient} text-white overflow-hidden`}>
-        <div
-          className="absolute inset-0 opacity-15 bg-cover bg-center"
-          style={{ backgroundImage: `url(${program.image})` }}
-          aria-hidden
-        />
+      {/* The photograph carries the hero; the brand colour tints it. It used to
+          be the other way round — a solid gradient with the image at 15%,
+          which read as a flat slab of colour with a ghost behind it. */}
+      <section className="relative bg-foreground text-white overflow-hidden">
+        {/* Decorative: the heading carries the meaning, so it stays out of the
+            accessibility tree. Full-bleed, hence sizes="100vw". */}
+        <picture className="contents">
+          <source type="image/webp" srcSet={program.imageSources.webp} sizes="100vw" />
+          <img
+            src={program.image}
+            srcSet={program.imageSources.jpeg}
+            sizes="100vw"
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 h-full w-full object-cover"
+            loading="eager"
+            fetchPriority="high"
+            decoding="async"
+          />
+        </picture>
+        <div className={`absolute inset-0 bg-gradient-to-br ${heroGradient} opacity-[0.72]`} aria-hidden />
+        {/* Keeps white text legible over whatever the photo happens to be. */}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-black/10 to-transparent" aria-hidden />
         <div className="relative container mx-auto px-6 py-12 md:py-20">
           <div className="max-w-3xl">
             <button
-              onClick={() => navigate("/")}
+              onClick={() => { window.location.assign(`${import.meta.env.BASE_URL.replace(/\/$/, "")}/#structure`); }}
               className="inline-flex items-center gap-2 text-white/80 hover:text-white text-sm mb-6 transition-colors"
               data-testid="link-back-to-programs"
             >
@@ -329,7 +431,11 @@ export default function ProgramPage() {
               label={t.metaPrice}
               value={isSchoolsOnly ? t.metaSchoolsOnly : (typeof price === "number" ? formatPrice(price) : "—")}
             />
-            <MetaCell icon={<Users className="w-5 h-5" />} label={loc.role} value={courseData?.format ?? loc.delivery} />
+            <MetaCell
+              icon={<Users className="w-5 h-5" />}
+              label={loc.role}
+              value={isSchoolsOnly ? (courseData?.format ?? loc.delivery) : Translations[lang].structure.deliveryOptions}
+            />
           </div>
         </div>
       </section>
@@ -374,10 +480,7 @@ export default function ProgramPage() {
                     {loc.transformation}
                   </p>
                 </div>
-              </TabsContent>
-
-              {/* AUDIENCE */}
-              <TabsContent value="audience" className="mt-0 focus-visible:outline-none">
+                <div className="pt-2 border-t border-border/60">
                 {courseData?.audienceItems ? (
                   <AudienceSection items={courseData.audienceItems} lang={lang} />
                 ) : (
@@ -389,8 +492,10 @@ export default function ProgramPage() {
                     <p className="text-base text-foreground/85 leading-relaxed">{loc.audience}</p>
                   </section>
                 )}
+                </div>
               </TabsContent>
 
+              {/* AUDIENCE */}
               {/* OUTCOMES */}
               <TabsContent value="outcomes" className="mt-0 focus-visible:outline-none">
                 {courseData?.outcomes ? (
@@ -411,6 +516,39 @@ export default function ProgramPage() {
                     </div>
                   </section>
                 )}
+
+                {/* What the fee actually buys. "Recorded course" undersells a
+                    programme that also grades work and ends on a stage, and a
+                    visitor deciding whether to pay has no other place to learn
+                    that before checkout. */}
+                <section className="pt-8 mt-8 border-t border-border/60">
+                  <h2 className="text-2xl md:text-3xl font-bold mb-2 flex items-center gap-3">
+                    <span className="w-1 h-8 bg-primary rounded-full inline-block" />
+                    {t.includes.heading}
+                  </h2>
+                  <p className="text-sm md:text-base text-muted-foreground leading-relaxed mb-6 max-w-2xl">
+                    {t.includes.sub}
+                  </p>
+                  <div className="grid sm:grid-cols-2 gap-3" data-testid="program-includes">
+                    {t.includes.items.map((item, i) => {
+                      const Icon = [BookOpen, Library, FileText, ClipboardList, Target, Trophy][i] ?? CheckCircle2;
+                      return (
+                        <div
+                          key={item.title}
+                          className="flex items-start gap-3 rounded-2xl border border-border bg-card p-4"
+                        >
+                          <span className="shrink-0 w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                            <Icon className="w-5 h-5" aria-hidden />
+                          </span>
+                          <div>
+                            <h3 className="font-bold text-sm mb-1">{item.title}</h3>
+                            <p className="text-[13px] text-muted-foreground leading-relaxed">{item.body}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
               </TabsContent>
 
               {/* MODULES */}
@@ -435,10 +573,7 @@ export default function ProgramPage() {
                     </ol>
                   </section>
                 )}
-              </TabsContent>
-
-              {/* WORKBOOK */}
-              <TabsContent value="workbook" className="mt-0 focus-visible:outline-none space-y-6">
+                <div className="pt-8 mt-8 border-t border-border/60 space-y-6">
                 <h2 className="text-2xl md:text-3xl font-bold flex items-center gap-3">
                   <span className="w-1 h-8 bg-primary rounded-full inline-block" />
                   {t.sectionWorkbook}
@@ -452,56 +587,25 @@ export default function ProgramPage() {
                     <p className="text-sm md:text-base text-foreground/80 leading-relaxed">
                       {loc.workbook.description}
                     </p>
+                    {samplePdfUrl && (
+                      <a
+                        href={samplePdfUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-4 inline-flex items-center gap-2 rounded-full border border-amber-500/40 bg-background/70 px-4 py-2 text-sm font-bold text-amber-800 transition-colors hover:bg-amber-500/10 dark:text-amber-200"
+                        data-testid="program-workbook-sample"
+                      >
+                        <Download className="w-4 h-4" aria-hidden />
+                        {lang === "ar" ? "حمّل عيّنة من الكرّاسة (PDF)" : "Download a sample (PDF)"}
+                      </a>
+                    )}
                   </div>
                 </div>
 
-                {workbookFacts && (
-                  <div className="bg-card border border-border rounded-2xl p-6 md:p-8">
-                    <div className="flex items-center gap-3 mb-4">
-                      <Layers className="w-5 h-5 text-primary" />
-                      <h3 className="font-serif text-lg md:text-xl font-bold">{t.sectionWorkbookStructure}</h3>
-                    </div>
-                    <p className="text-sm md:text-base text-muted-foreground leading-relaxed mb-6">
-                      {t.workbookFactsIntro}
-                    </p>
-                    <div className="grid grid-cols-2 gap-3 mb-6">
-                      <div className="bg-primary/5 border border-primary/15 rounded-xl p-4 text-center">
-                        <div className="text-3xl md:text-4xl font-black text-primary leading-none mb-1">
-                          {workbookFacts.sections}
-                        </div>
-                        <div className="text-[11px] md:text-xs uppercase tracking-wider text-muted-foreground font-semibold">
-                          {t.workbookSectionsLabel}
-                        </div>
-                      </div>
-                      <div className="bg-primary/5 border border-primary/15 rounded-xl p-4 text-center">
-                        <div className="text-3xl md:text-4xl font-black text-primary leading-none mb-1">
-                          {workbookFacts.units.length}
-                        </div>
-                        <div className="text-[11px] md:text-xs uppercase tracking-wider text-muted-foreground font-semibold">
-                          {t.workbookUnitsLabel}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="text-xs uppercase tracking-wider text-muted-foreground font-bold mb-3 flex items-center gap-2">
-                      <FileText className="w-3.5 h-3.5" />
-                      {workbookFacts.unitsLabel[lang === "ar" ? "ar" : "en"]}
-                    </div>
-                    <ol className="space-y-2">
-                      {workbookFacts.units.map((u, i) => (
-                        <li key={i} className="flex items-start gap-3 bg-background/60 border border-border rounded-xl p-3">
-                          <span className="shrink-0 w-7 h-7 rounded-full bg-primary/10 text-primary font-bold text-sm flex items-center justify-center">
-                            {i + 1}
-                          </span>
-                          <span className="text-sm md:text-base font-semibold leading-relaxed pt-0.5">
-                            {u[lang === "ar" ? "ar" : "en"]}
-                          </span>
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
-                )}
+                </div>
               </TabsContent>
 
+              {/* WORKBOOK */}
               {/* PRICE & BOOKING */}
               <TabsContent value="booking" className="mt-0 focus-visible:outline-none space-y-6">
                 <div>
@@ -547,6 +651,11 @@ export default function ProgramPage() {
                     <p className="text-xs text-muted-foreground leading-relaxed">{t.reassure}</p>
                   )}
                 </div>
+
+                {/* Someone else's word and an answer to "what if it doesn't
+                    work for me" — the page carried neither, next to a price
+                    it repeats four times. */}
+                {!isSchoolsOnly && <ProgramProof />}
               </TabsContent>
 
               {/* FAQ */}

@@ -1,7 +1,20 @@
-import imgCore from "@assets/برنامج_اليافعين__1774983039252.jpg";
-import imgToT from "@assets/برنامج_tot_1774988106487.jpg";
-import imgTeachers from "@assets/برنامج_اولياء_الامور_1774988106487.jpg";
-import imgChildren from "@assets/برنامج_الطفل_١_1774988344874.jpg";
+import imgCore from "@assets/program_youth_1600.jpg";
+import imgToT from "@assets/program_tot_1600.jpg";
+import imgTeachers from "@assets/program_parents_1600.jpg";
+import imgChildren from "@assets/program_children_1600.jpg";
+// Resized at build time by vite-imagetools. The plain imports above stay the
+// `src` fallback and the URL the structured data reports; the srcsets below
+// are what a browser actually downloads. 400 covers a phone card, 800 a
+// tablet or a retina phone, 1200 the widest the photograph is ever drawn.
+import setCoreWebp from "@assets/program_youth_1600.jpg?w=400;800;1200&format=webp&as=srcset";
+import setCoreJpeg from "@assets/program_youth_1600.jpg?w=400;800;1200&format=jpeg&as=srcset";
+import setToTWebp from "@assets/program_tot_1600.jpg?w=400;800;1200&format=webp&as=srcset";
+import setToTJpeg from "@assets/program_tot_1600.jpg?w=400;800;1200&format=jpeg&as=srcset";
+import setTeachersWebp from "@assets/program_parents_1600.jpg?w=400;800;1200&format=webp&as=srcset";
+import setTeachersJpeg from "@assets/program_parents_1600.jpg?w=400;800;1200&format=jpeg&as=srcset";
+import setChildrenWebp from "@assets/program_children_1600.jpg?w=400;800;1200&format=webp&as=srcset";
+import setChildrenJpeg from "@assets/program_children_1600.jpg?w=400;800;1200&format=jpeg&as=srcset";
+import type { ImageSources } from "@/components/responsive-image";
 import type { Lang } from "./translations";
 
 export const RECORDED_PRICES = { core: 70, tot: 110, teachers: 90, children: 50 };
@@ -123,6 +136,7 @@ export const upcomingEvents: UpcomingEvent[] = [
 ];
 
 export type ProgramLocale = {
+  title?: string;
   role: string;
   shortTitle: string;
   subtitle?: string;
@@ -143,7 +157,10 @@ export type Program = ProgramLocale & {
   id: string;
   hours: number;
   sessions: number;
+  /** Single URL — the `src` fallback, and what the structured data reports. */
   image: string;
+  /** The same photograph in the sizes and formats a browser should choose from. */
+  imageSources: ImageSources;
   accentColor: string;
   borderColor: string;
   tagColor: string;
@@ -158,6 +175,7 @@ const programsBase: Program[] = [
     hours: 27,
     sessions: 14,
     image: imgCore,
+    imageSources: { webp: setCoreWebp, jpeg: setCoreJpeg, fallback: imgCore },
     samplePdf: `${import.meta.env.BASE_URL}samples/sample-core.pdf`,
     accentColor: "from-primary to-primary/80",
     borderColor: "border-primary/30",
@@ -198,6 +216,7 @@ const programsBase: Program[] = [
     hours: 40,
     sessions: 20,
     image: imgToT,
+    imageSources: { webp: setToTWebp, jpeg: setToTJpeg, fallback: imgToT },
     samplePdf: `${import.meta.env.BASE_URL}samples/sample-tot.pdf`,
     accentColor: "from-amber-700 to-amber-600",
     borderColor: "border-amber-600/30",
@@ -238,6 +257,7 @@ const programsBase: Program[] = [
     hours: 21,
     sessions: 11,
     image: imgTeachers,
+    imageSources: { webp: setTeachersWebp, jpeg: setTeachersJpeg, fallback: imgTeachers },
     samplePdf: `${import.meta.env.BASE_URL}samples/sample-teachers.pdf`,
     accentColor: "from-teal-700 to-teal-600",
     borderColor: "border-teal-600/30",
@@ -276,6 +296,7 @@ const programsBase: Program[] = [
     hours: 18,
     sessions: 9,
     image: imgChildren,
+    imageSources: { webp: setChildrenWebp, jpeg: setChildrenJpeg, fallback: imgChildren },
     samplePdf: `${import.meta.env.BASE_URL}samples/sample-children.pdf`,
     accentColor: "from-sky-700 to-sky-600",
     borderColor: "border-white shadow-lg ring-1 ring-sky-200",
@@ -311,18 +332,18 @@ const programsBase: Program[] = [
   },
 ];
 
-export function getLocalizedProgram(p: Program, lang: Lang): ProgramLocale & Pick<Program, "id" | "hours" | "sessions" | "image" | "accentColor" | "borderColor" | "tagColor"> {
+export function getLocalizedProgram(p: Program, lang: Lang): ProgramLocale & Pick<Program, "id" | "hours" | "sessions" | "image" | "imageSources" | "accentColor" | "borderColor" | "tagColor" | "samplePdf" | "introVideo"> {
   if (lang === "ar") {
     const { i18n, ...rest } = p;
     return rest;
   }
-  const locale = (lang === "fr" ? (p.i18n["fr"] ?? p.i18n["en"]) : p.i18n["en"]);
+  const locale = p.i18n[lang];
   return { ...p, ...locale };
 }
 
 export const programs = programsBase;
 
-export const testimonials: Record<Lang, { name: string; role: string; quote: string }[]> = {
+export const testimonials: Record<Lang | "fr", { name: string; role: string; quote: string }[]> = {
   ar: [
     { name: "أم ريم الكسواني", role: "أم لطفلين — عمّان، الأردن", quote: "ابنتي كانت ترتجف عند الإلقاء أمام صفها. بعد أسابيع قليلة في البرنامج، أصبحت تطلب أن تكون أول من يتحدث! شكراً بكلمة." },
     { name: "مريم واعش", role: "مدير تسويق", quote: "برنامج المتحدث المؤثر غيّر طريقة تعاملي مع العملاء. أصبحت أعرف كيف أوصل فكرتي في ثوانٍ وأترك أثراً حقيقياً في أي اجتماع." },

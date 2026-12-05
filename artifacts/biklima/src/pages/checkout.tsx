@@ -5,16 +5,24 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PhoneInput } from "@/components/phone-input";
 import { Card, CardContent } from "@/components/ui/card";
-import { User, Mail, Phone, AlertCircle, ArrowRight, Home, LogIn } from "lucide-react";
+import { User, Mail, Phone, AlertCircle, ArrowRight, Home, BadgePercent, CheckCircle2, Loader2, Lock, ShieldCheck, X } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { useLang } from "@/hooks/useLang";
 import { useFeatureFlag } from "@/hooks/use-feature-flag";
-import { programPageSlugFromCourseSlug } from "@/lib/site-config";
+import { programPageSlugFromCourseSlug, formatMoney, currencyByCode, convertFromJod } from "@/lib/site-config";
+import { useSiteSettings } from "@/hooks/use-site-settings";
 import { apiFetch } from "@/lib/api-fetch";
 import { usePageMeta } from "@/hooks/use-page-meta";
+import { track } from "@/lib/analytics";
 
 export default function CheckoutPage() {
   const paymentsEnabled = useFeatureFlag("payments");
+  // Prices are quoted in JOD, but the processor may be billed in another
+  // currency — the account in use cannot accept JOD at all. A buyer must be
+  // told which currency and how much before they hand over a card, not
+  // discover it on their statement.
+  const { data: siteData } = useSiteSettings();
+  const chargeCode = siteData?.paymentCurrency?.code ?? "JOD";
   const [, navigate] = useLocation();
   const { user, isLoading, isAuthenticated } = useAuth();
   const { lang } = useLang();
@@ -35,12 +43,23 @@ export default function CheckoutPage() {
   const [courseTitleAr, setCourseTitleAr] = useState<string>("");
   const [courseTitleEn, setCourseTitleEn] = useState<string>("");
   const [coursePrice, setCoursePrice] = useState<number | null>(null);
+  const [deliveryFormat, setDeliveryFormat] = useState<"recorded" | "zoom" | "blended">("recorded");
+  const [availableFormats, setAvailableFormats] = useState<Array<"recorded" | "zoom" | "blended">>(["recorded"]);
   const [courseLoading, setCourseLoading] = useState(!!slug);
   const [courseError, setCourseError] = useState(
     !slug ? (lang === "ar" ? "لم يتم تحديد دورة. يرجى العودة واختيار دورة." : "No course selected. Please go back and choose a course.") : ""
   );
 
   const [form, setForm] = useState({ buyerName: "", buyerEmail: "", buyerPhone: "" });
+  const [discountCode, setDiscountCode] = useState("");
+  const [checkingDiscount, setCheckingDiscount] = useState(false);
+  const [discountError, setDiscountError] = useState("");
+  const [appliedDiscount, setAppliedDiscount] = useState<{
+    code: string;
+    originalAmount: number;
+    discountAmount: number;
+    finalAmount: number;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -68,7 +87,20 @@ export default function CheckoutPage() {
           setCourseId(data.course.id);
           setCourseTitleAr(data.course.titleAr || "");
           setCourseTitleEn(data.course.titleEn || "");
-          setCoursePrice(data.course.price ?? null);
+          const formats: Array<"recorded" | "zoom" | "blended"> = data.course.deliveryFormats?.length ? data.course.deliveryFormats : ["recorded"];
+          const requestedFormat = params.get("format") as "recorded" | "zoom" | "blended" | null;
+          const initialFormat: "recorded" | "zoom" | "blended" = requestedFormat && formats.includes(requestedFormat) ? requestedFormat : formats[0];
+          const prices: Record<"recorded" | "zoom" | "blended", number | null> = {
+            recorded: data.course.recordedPrice ?? data.course.discountPrice ?? data.course.price ?? null,
+            zoom: data.course.zoomPrice ?? data.course.price ?? null,
+            blended: data.course.blendedPrice ?? data.course.price ?? null,
+          };
+          setAvailableFormats(formats);
+          setDeliveryFormat(initialFormat);
+          setCoursePrice(prices[initialFormat]);
+          setAppliedDiscount(null);
+          setDiscountCode("");
+          track("checkout_started", { courseSlug: slug, deliveryFormat: initialFormat });
         } else {
           setCourseError(lang === "ar" ? "لم يتم العثور على الدورة." : "Course not found.");
         }
@@ -90,6 +122,41 @@ export default function CheckoutPage() {
     }
   }, [user]);
 
+  const applyDiscount = async () => {
+    const code = discountCode.trim().toUpperCase();
+    setDiscountError("");
+    if (!code || !courseId) {
+      setDiscountError(lang === "ar" ? "أدخل كود الخصم أولاً." : "Enter a discount code first.");
+      return;
+    }
+    setCheckingDiscount(true);
+    try {
+      const response = await apiFetch("/discount-codes/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ courseId, deliveryFormat, code }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.valid) {
+        setAppliedDiscount(null);
+        setDiscountError(data.error || (lang === "ar" ? "الكود غير صالح." : "This code is not valid."));
+        return;
+      }
+      setDiscountCode(data.code);
+      setAppliedDiscount({
+        code: data.code,
+        originalAmount: data.originalAmount,
+        discountAmount: data.discountAmount,
+        finalAmount: data.finalAmount,
+      });
+      track("discount_applied", { courseSlug: slug, deliveryFormat });
+    } catch {
+      setDiscountError(lang === "ar" ? "تعذّر التحقق من الكود." : "We couldn't validate the code.");
+    } finally {
+      setCheckingDiscount(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!courseId || submitting) return;
@@ -101,9 +168,11 @@ export default function CheckoutPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           courseId,
+          deliveryFormat,
           buyerName: form.buyerName.trim(),
           buyerEmail: form.buyerEmail.trim(),
           buyerPhone: form.buyerPhone.trim(),
+          discountCode: appliedDiscount?.code,
         }),
       });
       if (res.status === 401) {
@@ -122,6 +191,7 @@ export default function CheckoutPage() {
       }
       const data = await res.json().catch(() => ({}));
       if (data?.checkoutUrl) {
+        track("payment_redirect", { courseSlug: slug, deliveryFormat });
         window.location.href = data.checkoutUrl;
         return;
       }
@@ -141,10 +211,14 @@ export default function CheckoutPage() {
     );
   }
 
+  // What the button says it will take is what the order is for, discount
+  // included — a button reading "ادفع ٧٠" beside a discounted total of ٥٦ is
+  // the kind of mismatch that stops a purchase.
+  const payableAmount = appliedDiscount?.finalAmount ?? coursePrice;
+
   // Reusable: course summary card the visitor sees regardless of auth state.
   const programPage = `/programs/${programPageSlugFromCourseSlug(slug) ?? slug}`;
   const courseTitle = lang === "ar" ? courseTitleAr : (courseTitleEn || courseTitleAr);
-
   const courseSummary = courseLoading ? (
     <div className="h-20 bg-muted/40 rounded-xl animate-pulse" />
   ) : courseError ? (
@@ -168,8 +242,9 @@ export default function CheckoutPage() {
           <p className="text-xs text-muted-foreground mb-1">
             {lang === "ar" ? "الرسوم" : "Fee"}
           </p>
+          {appliedDiscount && <p className="text-sm text-muted-foreground line-through">{formatMoney(appliedDiscount.originalAmount)} {lang === "ar" ? "د.أ" : "JOD"}</p>}
           <p className="font-black text-primary text-xl" data-testid="checkout-course-price">
-            {coursePrice} <span className="text-sm font-semibold text-muted-foreground">{lang === "ar" ? "د.أ" : "JOD"}</span>
+            {formatMoney(appliedDiscount?.finalAmount ?? coursePrice)} <span className="text-sm font-semibold text-muted-foreground">{lang === "ar" ? "د.أ" : "JOD"}</span>
           </p>
         </div>
       )}
@@ -206,7 +281,45 @@ export default function CheckoutPage() {
     );
   }
 
-  const loginRedirect = `/login?redirect=${encodeURIComponent(`/checkout?slug=${slug}`)}`;
+  if (!courseLoading && courseError) {
+    return (
+      <AppShell
+        containerClassName=""
+        breadcrumb={[
+          { label: lang === "ar" ? "البرامج" : "Programs", href: "/#structure" },
+          { label: lang === "ar" ? "التسجيل" : "Registration" },
+        ]}
+      >
+        <div className="mx-auto flex min-h-[55dvh] max-w-lg items-center px-4 py-10" dir={isRtl ? "rtl" : "ltr"}>
+          <Card className="w-full border-border/70 shadow-sm">
+            <CardContent className="space-y-4 p-6 text-center sm:p-8">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-50 text-amber-700">
+                <AlertCircle className="h-5 w-5" />
+              </div>
+              <div>
+                <h1 className="text-xl font-bold">
+                  {lang === "ar" ? "التسجيل غير متاح لهذه الدورة حالياً" : "Registration is not available for this course yet"}
+                </h1>
+                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+                  {lang === "ar"
+                    ? "يمكنك مراجعة تفاصيل البرنامج أو إرسال طلب اهتمام، وسنتواصل معك عند فتح التسجيل."
+                    : "Review the programme details or send an interest request and we will contact you when registration opens."}
+                </p>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Button className="rounded-full" onClick={() => navigate(programPage)}>
+                  {lang === "ar" ? "تفاصيل البرنامج" : "Programme details"}
+                </Button>
+                <Button variant="outline" className="rounded-full" onClick={() => navigate("/#enroll")}>
+                  {lang === "ar" ? "أرسل طلب اهتمام" : "Send an interest request"}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell
@@ -240,33 +353,7 @@ export default function CheckoutPage() {
 
         {courseSummary}
 
-        {!isAuthenticated ? (
-          <Card data-testid="checkout-login-gate">
-            <CardContent className="p-6 sm:p-8 space-y-5 text-center">
-              <div className="mx-auto w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center">
-                <LogIn className="w-6 h-6 text-primary" />
-              </div>
-              <h2 className="text-lg sm:text-xl font-bold">
-                {lang === "ar" ? "خطوة واحدة قبل الدفع" : "One step before payment"}
-              </h2>
-              <p className="text-sm text-muted-foreground leading-relaxed">
-                {lang === "ar"
-                  ? "سجّل الدخول أو أنشئ حسابك لإتمام التسجيل في هذه الدورة. سنُعيدك إلى نفس الصفحة فورًا بعد الدخول."
-                  : "Sign in or create your account to complete enrollment. We'll bring you right back to this page after login."}
-              </p>
-              <Button
-                className="w-full rounded-full font-bold"
-                onClick={() => navigate(loginRedirect)}
-                data-testid="checkout-login-cta"
-              >
-                {lang === "ar" ? "تسجيل الدخول لإكمال الطلب" : "Sign in to complete order"}
-              </Button>
-              <Button variant="ghost" onClick={() => navigate(programPage)} className="w-full">
-                {lang === "ar" ? "العودة للدورة" : "Back to course"}
-              </Button>
-            </CardContent>
-          </Card>
-        ) : (
+        {isAuthenticated && (
           <Card>
             <CardContent className="p-6 space-y-5">
               <p className="text-sm text-muted-foreground leading-relaxed">
@@ -342,11 +429,46 @@ export default function CheckoutPage() {
                   />
                 </div>
 
+                <div className="space-y-2 rounded-xl border border-dashed border-primary/30 bg-primary/5 p-4" data-testid="checkout-discount-section">
+                  <label htmlFor="checkout-discount" className="text-sm font-medium flex items-center gap-1.5 text-foreground">
+                    <BadgePercent className="w-4 h-4 text-primary" />
+                    {lang === "ar" ? "هل لديك كود خصم؟" : "Have a discount code?"}
+                  </label>
+                  {appliedDiscount ? (
+                    <div className="flex items-center justify-between gap-3 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-emerald-800">
+                      <div className="flex items-center gap-2 text-sm">
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span><strong dir="ltr">{appliedDiscount.code}</strong> — {lang === "ar" ? `وفّرت ${formatMoney(appliedDiscount.discountAmount)} د.أ` : `You saved ${formatMoney(appliedDiscount.discountAmount)} JOD`}</span>
+                      </div>
+                      <button type="button" aria-label={lang === "ar" ? "إزالة الكود" : "Remove code"} onClick={() => { setAppliedDiscount(null); setDiscountCode(""); setDiscountError(""); }}>
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <Input
+                        id="checkout-discount"
+                        value={discountCode}
+                        onChange={(e) => { setDiscountCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, "")); setDiscountError(""); }}
+                        placeholder="WELCOME20"
+                        dir="ltr"
+                        maxLength={32}
+                        data-testid="checkout-discount-code"
+                      />
+                      <Button type="button" variant="outline" onClick={applyDiscount} disabled={checkingDiscount || !discountCode.trim()} data-testid="checkout-apply-discount">
+                        {checkingDiscount && <Loader2 className="w-4 h-4 me-2 animate-spin" />}
+                        {lang === "ar" ? "تطبيق" : "Apply"}
+                      </Button>
+                    </div>
+                  )}
+                  {discountError && <p role="alert" className="text-xs text-destructive">{discountError}</p>}
+                </div>
+
                 {!paymentsEnabled && (
-                  <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 text-amber-800 text-sm p-3" data-testid="checkout-payments-disabled">
+                  <div role="status" className="rounded-xl border border-border bg-muted/50 text-muted-foreground text-sm p-3" data-testid="checkout-payments-disabled">
                     {lang === "ar"
-                      ? "خدمة الدفع متوقفة مؤقتاً. يرجى المحاولة لاحقاً أو التواصل معنا."
-                      : "Payments are temporarily disabled. Please try again later or contact us."}
+                      ? "الدفع الإلكتروني قيد التفعيل. سجّل الآن ويصلك رابط الدفع الآمن على بريدك."
+                      : "Online payment is being switched on. Enrol now and a secure payment link will reach you by email."}
                   </div>
                 )}
                 <Button
@@ -355,10 +477,69 @@ export default function CheckoutPage() {
                   className="w-full rounded-xl py-6 font-bold text-base gap-2"
                   data-testid="checkout-submit"
                 >
-                  {submitting
-                    ? (lang === "ar" ? "جاري الإرسال..." : "Submitting...")
-                    : (lang === "ar" ? "إرسال الطلب" : "Submit Request")}
+                  {submitting ? (
+                    lang === "ar" ? "جارٍ التحويل إلى الدفع…" : "Taking you to payment…"
+                  ) : (
+                    <>
+                      <Lock className="w-4 h-4" aria-hidden />
+                      {payableAmount !== null && payableAmount > 0
+                        ? (lang === "ar" ? `ادفع ${formatMoney(payableAmount)} د.أ` : `Pay ${formatMoney(payableAmount)} JOD`)
+                        : payableAmount === 0
+                          ? (lang === "ar" ? "أكمل التسجيل مجاناً" : "Complete free enrolment")
+                          : (lang === "ar" ? "متابعة الدفع" : "Continue to payment")}
+                    </>
+                  )}
                 </Button>
+
+                {/* Where the card is actually entered, said plainly. The card
+                    number is never typed on this page and there is no field
+                    here that could take one — Stripe's own hosted page
+                    collects it, which is what keeps this site out of scope for
+                    handling card data at all. */}
+                <div className="flex flex-col items-center gap-2 pt-1">
+                  <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <ShieldCheck className="w-3.5 h-3.5 text-success" aria-hidden />
+                    {lang === "ar"
+                      ? "الدفع يتم على صفحة Stripe الآمنة — لا نرى رقم بطاقتك ولا نحفظه."
+                      : "Payment is completed on Stripe's secure page — we never see or store your card number."}
+                  </p>
+                  <div className="flex items-center gap-2 opacity-70" aria-hidden>
+                    {["VISA", "Mastercard", "Click to Pay"].map((brand) => (
+                      <span
+                        key={brand}
+                        className="rounded border border-border bg-card px-2 py-0.5 text-[10px] font-bold tracking-wide text-muted-foreground"
+                      >
+                        {brand}
+                      </span>
+                    ))}
+                  </div>
+                  {chargeCode !== "JOD" && coursePrice !== null && (() => {
+                    const target = currencyByCode(chargeCode);
+                    if (!target) return null;
+                    const jod = appliedDiscount?.finalAmount ?? coursePrice;
+                    const charged = convertFromJod(jod, target);
+                    return (
+                      <p
+                        className="text-center text-[11px] font-medium text-foreground"
+                        data-testid="checkout-charge-currency-note"
+                      >
+                        {lang === "ar"
+                          ? `سيُخصم من بطاقتك ${formatMoney(charged, target.decimals)} ${target.code} (ما يعادل ${formatMoney(jod)} د.أ).`
+                          : `Your card will be charged ${formatMoney(charged, target.decimals)} ${target.code} (equivalent to ${formatMoney(jod)} JOD).`}
+                      </p>
+                    );
+                  })()}
+                  {/* The refund policy exists in full and was reachable only
+                      from the footer. This is the moment a buyer wants it. */}
+                  <a
+                    href="/policies/refund"
+                    target="_blank"
+                    rel="noopener"
+                    className="text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground"
+                  >
+                    {lang === "ar" ? "سياسة الاسترداد" : "Refund policy"}
+                  </a>
+                </div>
               </form>
             </CardContent>
           </Card>

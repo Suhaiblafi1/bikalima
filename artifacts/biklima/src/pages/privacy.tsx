@@ -19,6 +19,12 @@ const FALLBACK = {
 - إرسال تقييم خطابك أو رد على طلب الاستشارة.
 - تحسين جودة دوراتنا وفهم احتياجات متدربينا.
 
+## تقييم الخطابة البشري
+لا نستخدم الذكاء الاصطناعي لتحليل الفيديو. يشاهد الرابط موظفون مخولون من فريق بكلمة فقط، وبعد موافقتك الصريحة. نُخفي بيانات الطلب ومحتواه تلقائياً بعد 90 يوماً، ما لم يفرض القانون مدة أخرى.
+
+## التحليلات
+لا نسجل التحليلات إلا بعد موافقتك. القياس أولي ومجهول ولا يتضمن الاسم أو البريد أو الهاتف أو محتوى النماذج، ويمكنك رفضه من دون أن تتأثر وظائف الموقع.
+
 ## المشاركة مع الغير
 لا نبيع بياناتك لأي طرف ثالث. قد نشاركها فقط مع مزوّدي خدمات أساسيين (مثل خدمات البريد الإلكتروني) لتنفيذ خدماتنا.
 
@@ -40,6 +46,12 @@ At Bikalima, we respect the privacy of our visitors and trainees and are committ
 - To communicate with you about training programs and inquiries.
 - To send you your speech evaluation or respond to consultation requests.
 - To improve the quality of our courses and understand our trainees' needs.
+
+## Human speech review
+We do not use AI to analyse your video. Only authorised Bikalima staff may view the link after your explicit consent. Request details and content are automatically anonymised after 90 days unless a different period is legally required.
+
+## Analytics
+Analytics are recorded only after your consent. They are first-party and anonymous and never include names, emails, phone numbers, or form content. You may decline without affecting site functionality.
 
 ## Sharing with third parties
 We do not sell your data to any third party. We may share it only with essential service providers (such as email services) to deliver our services.
@@ -75,7 +87,7 @@ function renderMarkdown(text: string): React.ReactNode {
     }
     if (line.startsWith("# ")) {
       flushList();
-      out.push(<h1 key={i} className="font-serif text-3xl md:text-4xl font-bold mt-6 mb-4">{line.slice(2)}</h1>);
+      continue;
     } else if (line.startsWith("## ")) {
       flushList();
       out.push(<h2 key={i} className="font-serif text-xl md:text-2xl font-bold mt-6 mb-3">{line.slice(3)}</h2>);
@@ -112,8 +124,9 @@ export default function PrivacyPage() {
   const content = (fromDb && fromDb.trim().length > 0) ? fromDb : FALLBACK[lang];
 
   return (
-    <AppShell containerClassName="container mx-auto px-6 py-10">
+    <AppShell breadcrumb={[{ label: heading }]} containerClassName="container mx-auto px-6 py-10">
       <div className="max-w-3xl mx-auto">
+        <h1 className="font-serif text-3xl font-bold md:text-4xl">{heading}</h1>
         {isLoading && (
           <div className="flex items-center gap-2 text-muted-foreground text-sm mb-4">
             <Loader2 className="w-4 h-4 animate-spin" />
@@ -121,7 +134,6 @@ export default function PrivacyPage() {
           </div>
         )}
         <article className="prose-like" data-testid="privacy-content">
-          <h1 className="sr-only">{heading}</h1>
           {renderMarkdown(content)}
         </article>
       </div>

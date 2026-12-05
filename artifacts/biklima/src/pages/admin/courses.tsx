@@ -14,6 +14,8 @@ import {
   type EnrollmentRecord,
 } from "./_shared";
 import { useMe } from "@/hooks/use-me";
+import { toast } from "@/hooks/use-toast";
+import { AR_LOCALE } from "@/lib/locale";
 
 type SubTab = "courses" | "instructors" | "trainers";
 
@@ -35,7 +37,9 @@ export default function AdminCoursesPage() {
   const blankCourse = () => ({
     titleAr: "", titleEn: "", titleFr: "", slug: "", subtitleAr: "", subtitleEn: "",
     descriptionAr: "", descriptionEn: "", imageUrl: "", trailerUrl: "",
-    price: "", discountPrice: "", level: "", language: "ar", category: "", instructorId: "",
+    price: "", discountPrice: "", recordedPrice: "", zoomPrice: "", blendedPrice: "",
+    deliveryFormats: ["recorded"] as Array<"recorded" | "zoom" | "blended">,
+    level: "", language: "ar", category: "", instructorId: "",
     programId: "", whatYouLearnAr: [] as string[], whatYouLearnEn: [] as string[],
     requirementsAr: [] as string[], requirementsEn: [] as string[],
     targetAudienceAr: "", targetAudienceEn: "", seoTitle: "", seoDescription: "",
@@ -106,6 +110,9 @@ export default function AdminCoursesPage() {
       descriptionAr: c.descriptionAr || "", descriptionEn: c.descriptionEn || "",
       imageUrl: c.imageUrl || "", trailerUrl: c.trailerUrl || "",
       price: c.price?.toString() || "", discountPrice: c.discountPrice?.toString() || "",
+      recordedPrice: c.recordedPrice?.toString() || c.discountPrice?.toString() || c.price?.toString() || "",
+      zoomPrice: c.zoomPrice?.toString() || "", blendedPrice: c.blendedPrice?.toString() || "",
+      deliveryFormats: c.deliveryFormats?.length ? c.deliveryFormats : ["recorded"],
       level: c.level || "", language: c.language || "ar", category: c.category || "",
       instructorId: c.instructorId || "", programId: c.programId || "",
       whatYouLearnAr: c.whatYouLearnAr || [], whatYouLearnEn: c.whatYouLearnEn || [],
@@ -121,6 +128,9 @@ export default function AdminCoursesPage() {
     ...courseForm,
     price: courseForm.price ? parseInt(courseForm.price) : null,
     discountPrice: courseForm.discountPrice ? parseInt(courseForm.discountPrice) : null,
+    recordedPrice: courseForm.recordedPrice ? parseInt(courseForm.recordedPrice) : null,
+    zoomPrice: courseForm.zoomPrice ? parseInt(courseForm.zoomPrice) : null,
+    blendedPrice: courseForm.blendedPrice ? parseInt(courseForm.blendedPrice) : null,
     instructorId: courseForm.instructorId || null,
     slug: courseForm.slug || null,
   });
@@ -263,7 +273,7 @@ export default function AdminCoursesPage() {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      alert(data.error || "تعذّر التعيين");
+      toast({ title: data.error || "تعذّر التعيين", variant: "destructive" });
       return;
     }
     await fetchCourseTrainers(trainerAssignCourseId);
@@ -311,7 +321,7 @@ export default function AdminCoursesPage() {
       {subTab === "courses" && (
         <div className="space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <h2 className="font-bold flex items-center gap-2"><BookOpen className="w-5 h-5 text-primary" /> الدورات ({courses.length})</h2>
+            <h1 className="font-bold flex items-center gap-2"><BookOpen className="w-5 h-5 text-primary" /> الدورات ({courses.length})</h1>
             <div className="flex gap-2">
               {isAdminRole && (
                 <Button size="sm" onClick={() => setShowEnrollForm(!showEnrollForm)} variant="outline" className="gap-1">
@@ -390,6 +400,9 @@ export default function AdminCoursesPage() {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="relative"><Input placeholder="السعر (JOD)" value={courseForm.price} onChange={(e) => setCourseForm({ ...courseForm, price: e.target.value })} type="number" /><span className="absolute end-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">JOD</span></div>
                   <div className="relative"><Input placeholder="سعر بعد الخصم" value={courseForm.discountPrice} onChange={(e) => setCourseForm({ ...courseForm, discountPrice: e.target.value })} type="number" /><span className="absolute end-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">JOD</span></div>
+                  <div className="relative"><Input placeholder="سعر المسجّل" value={courseForm.recordedPrice} onChange={(e) => setCourseForm({ ...courseForm, recordedPrice: e.target.value })} type="number" min="0" /><span className="absolute end-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">JOD</span></div>
+                  <div className="relative"><Input placeholder="سعر Zoom" value={courseForm.zoomPrice} onChange={(e) => setCourseForm({ ...courseForm, zoomPrice: e.target.value })} type="number" min="0" /><span className="absolute end-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">JOD</span></div>
+                  <div className="relative"><Input placeholder="سعر المختلط" value={courseForm.blendedPrice} onChange={(e) => setCourseForm({ ...courseForm, blendedPrice: e.target.value })} type="number" min="0" /><span className="absolute end-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">JOD</span></div>
                   <select value={courseForm.level} onChange={(e) => setCourseForm({ ...courseForm, level: e.target.value })} className="border rounded-lg p-2 text-sm bg-background">
                     <option value="">المستوى...</option>
                     <option value="beginner">مبتدئ</option>
@@ -738,7 +751,7 @@ export default function AdminCoursesPage() {
                       <tr key={t.id} className="border-b border-border/30">
                         <td className="py-2 px-3 font-medium">{`${t.firstName || ""} ${t.lastName || ""}`.trim() || "—"}</td>
                         <td className="py-2 px-3 text-muted-foreground" dir="ltr">{t.email}</td>
-                        <td className="py-2 px-3 text-xs text-muted-foreground">{new Date(t.assignedAt).toLocaleDateString("ar-SA")}</td>
+                        <td className="py-2 px-3 text-xs text-muted-foreground">{new Date(t.assignedAt).toLocaleDateString(AR_LOCALE)}</td>
                         <td className="py-2 px-3 text-end">
                           <Button variant="ghost" size="sm" onClick={() => removeTrainer(trainerAssignCourseId, t.userId)} className="h-7 w-7 p-0 text-destructive">
                             <Trash2 className="w-3.5 h-3.5" />

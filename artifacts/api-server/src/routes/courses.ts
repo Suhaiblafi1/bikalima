@@ -18,7 +18,7 @@ async function getCourseBySlug(slug: string) {
   const [course] = await db
     .select()
     .from(coursesTable)
-    .where(eq(coursesTable.slug, slug));
+    .where(and(eq(coursesTable.slug, slug), eq(coursesTable.isPublished, true)));
   return course ?? null;
 }
 
@@ -30,7 +30,7 @@ async function getEnrollmentStatus(userId: string, courseId: string) {
   return enrollment ?? null;
 }
 
-router.get("/courses", async (_req: Request, res: Response) => {
+router.get("/courses", async (req: Request, res: Response) => {
   try {
     const courses = await db
       .select({
@@ -42,9 +42,14 @@ router.get("/courses", async (_req: Request, res: Response) => {
         isPublished: coursesTable.isPublished,
       })
       .from(coursesTable)
+      .where(eq(coursesTable.isPublished, true))
       .orderBy(coursesTable.createdAt);
+    // Published courses only, identical for every caller — the same terms
+    // in-person-courses.ts already serves its public list on.
+    res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
     res.json({ courses });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "GET /courses failed");
     res.status(500).json({ error: "Failed to fetch courses" });
   }
 });
@@ -62,7 +67,7 @@ router.get("/courses/:slug", async (req: Request, res: Response) => {
     const rawLessons = await db
       .select()
       .from(lessonsTable)
-      .where(eq(lessonsTable.courseId, course.id))
+      .where(and(eq(lessonsTable.courseId, course.id), eq(lessonsTable.isPublished, true)))
       .orderBy(asc(lessonsTable.sortOrder));
 
     let hasAccess = false;
@@ -77,7 +82,8 @@ router.get("/courses/:slug", async (req: Request, res: Response) => {
     }));
 
     res.json({ course: { ...course, lessons } });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "GET /courses/:slug failed");
     res.status(500).json({ error: "Failed to fetch course" });
   }
 });
@@ -113,7 +119,7 @@ router.get("/courses/:slug/learn", async (req: Request, res: Response) => {
 
       if (enrolled) {
         const allLessons = await db.select({ id: lessonsTable.id }).from(lessonsTable)
-          .where(eq(lessonsTable.courseId, course.id));
+          .where(and(eq(lessonsTable.courseId, course.id), eq(lessonsTable.isPublished, true)));
         const lessonIds = allLessons.map(l => l.id);
         if (lessonIds.length > 0) {
           const progress = await db.select().from(lessonProgressTable)
@@ -128,11 +134,11 @@ router.get("/courses/:slug/learn", async (req: Request, res: Response) => {
     }
 
     const sections = await db.select().from(courseSectionsTable)
-      .where(eq(courseSectionsTable.courseId, course.id))
+      .where(and(eq(courseSectionsTable.courseId, course.id), eq(courseSectionsTable.isPublished, true)))
       .orderBy(asc(courseSectionsTable.sortOrder));
 
     const rawLessons = await db.select().from(lessonsTable)
-      .where(eq(lessonsTable.courseId, course.id))
+      .where(and(eq(lessonsTable.courseId, course.id), eq(lessonsTable.isPublished, true)))
       .orderBy(asc(lessonsTable.sortOrder));
 
     const lessons = rawLessons.map(l => {
@@ -143,7 +149,8 @@ router.get("/courses/:slug/learn", async (req: Request, res: Response) => {
     });
 
     res.json({ course, sections, lessons, progressMap, enrolled, pendingOrder });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "GET /courses/:slug/learn failed");
     res.status(500).json({ error: "Failed to load course" });
   }
 });
@@ -165,7 +172,8 @@ router.get("/courses/:slug/access", async (req: Request, res: Response) => {
 
     const enrollment = await getEnrollmentStatus(req.user.id, course.id);
     res.json({ hasAccess: !!enrollment && enrollment.status === "active", enrolled: !!enrollment });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "GET /courses/:slug/access failed");
     res.status(500).json({ error: "Failed to check access" });
   }
 });
@@ -192,7 +200,8 @@ router.get("/my/lessons/:lessonId/note", async (req: Request, res: Response) => 
       .from(lessonNotesTable)
       .where(and(eq(lessonNotesTable.userId, req.user.id), eq(lessonNotesTable.lessonId, lessonId)));
     res.json({ note: note ?? null });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "GET /my/lessons/:lessonId/note failed");
     res.status(500).json({ error: "Failed to load note" });
   }
 });
@@ -230,21 +239,17 @@ router.put("/my/lessons/:lessonId/note", async (req: Request, res: Response) => 
       return;
     }
 
-    if (existing) {
-      const [updated] = await db
-        .update(lessonNotesTable)
-        .set({ content, updatedAt: new Date() })
-        .where(eq(lessonNotesTable.id, existing.id))
-        .returning();
-      res.json({ note: updated });
-    } else {
-      const [created] = await db
-        .insert(lessonNotesTable)
-        .values({ userId: req.user.id, lessonId, content })
-        .returning();
-      res.json({ note: created });
-    }
-  } catch {
+    const [note] = await db
+      .insert(lessonNotesTable)
+      .values({ userId: req.user.id, lessonId, content })
+      .onConflictDoUpdate({
+        target: [lessonNotesTable.userId, lessonNotesTable.lessonId],
+        set: { content, updatedAt: new Date() },
+      })
+      .returning();
+    res.json({ note });
+  } catch (err) {
+    req.log.error({ err }, "PUT /my/lessons/:lessonId/note failed");
     res.status(500).json({ error: "Failed to save note" });
   }
 });
@@ -326,7 +331,8 @@ router.get("/my/courses/:slug/certificate", async (req: Request, res: Response) 
         titleEn: course.titleEn,
       },
     });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "GET /my/courses/:slug/certificate failed");
     res.status(500).json({ error: "Failed to load certificate" });
   }
 });
@@ -352,7 +358,8 @@ router.delete("/my/lessons/:lessonId/note", async (req: Request, res: Response) 
       .delete(lessonNotesTable)
       .where(and(eq(lessonNotesTable.userId, req.user.id), eq(lessonNotesTable.lessonId, lessonId)));
     res.json({ success: true });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "DELETE /my/lessons/:lessonId/note failed");
     res.status(500).json({ error: "Failed to delete note" });
   }
 });
@@ -382,7 +389,11 @@ router.get("/my/next-lesson", async (req: Request, res: Response) => {
       })
       .from(enrollmentsTable)
       .innerJoin(coursesTable, eq(enrollmentsTable.courseId, coursesTable.id))
-      .where(and(eq(enrollmentsTable.userId, userId), eq(enrollmentsTable.status, "active")));
+      .where(and(
+        eq(enrollmentsTable.userId, userId),
+        eq(enrollmentsTable.status, "active"),
+        eq(coursesTable.isPublished, true),
+      ));
 
     if (enrollments.length === 0) {
       res.json({ nextLesson: null });
@@ -393,7 +404,7 @@ router.get("/my/next-lesson", async (req: Request, res: Response) => {
     const lessons = await db
       .select()
       .from(lessonsTable)
-      .where(inArray(lessonsTable.courseId, courseIds))
+      .where(and(inArray(lessonsTable.courseId, courseIds), eq(lessonsTable.isPublished, true)))
       .orderBy(asc(lessonsTable.sortOrder));
     const progress = await db
       .select()

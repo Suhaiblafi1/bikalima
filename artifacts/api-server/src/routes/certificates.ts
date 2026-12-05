@@ -9,8 +9,14 @@ import { and, asc, desc, eq, gte, ilike, lte, or, sql } from "drizzle-orm";
 import { requireAdmin, requireRole, requireSupervisorOrAdmin, isSupervisorOrAdmin } from "../lib/admin.js";
 import { createNotification } from "../lib/notifications.js";
 import { awardBadgeIfEligible, recordAuditLog } from "../lib/platform.js";
+import { authRateLimit } from "../middlewares/security.js";
+import { isUniqueViolation } from "../lib/db-errors.js";
 
 const router: IRouter = Router();
+const publicCertificateLookupLimiter = authRateLimit(30, 60_000);
+// The registry hands back up to 200 graduates per call, so a handful of
+// requests is the whole roll. /verify's budget is far too generous for that.
+const graduatesRegistryLimiter = authRateLimit(10, 60_000);
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 async function logActivity(
@@ -68,7 +74,20 @@ async function isSuperAdmin(req: Request): Promise<boolean> {
   return !!row?.flag;
 }
 
-// Public-safe shape that strips internal/PII fields.
+/**
+ * Public-safe shape that strips internal/PII fields.
+ *
+ * The full name and country are exposed on purpose, and that is a confirmed
+ * decision rather than an oversight — an audit raised it and the answer was to
+ * keep them. A verification registry that will not say who a certificate
+ * belongs to cannot verify anything, and nobody appears here unless
+ * showInRegistry is true on their row, so it is opt-in rather than automatic.
+ *
+ * Email and phone are not here and must not be added: they are what turns a
+ * verification lookup into a contact list. /graduates is also rate limited
+ * (10/min) because it returns up to 200 rows a call, which makes a handful of
+ * requests the whole roll.
+ */
 function toPublic(c: typeof certificatesTable.$inferSelect) {
   return {
     code: c.code,
@@ -87,9 +106,12 @@ function toPublic(c: typeof certificatesTable.$inferSelect) {
 }
 
 // ── PUBLIC: verify by code (and optional name) ───────────────────────────
-router.get("/verify", async (req: Request, res: Response) => {
+router.get("/verify", publicCertificateLookupLimiter, async (req: Request, res: Response) => {
   const code = String(req.query.code ?? "").trim();
   const name = String(req.query.name ?? "").trim();
+  if (code.length > 80 || name.length > 160) {
+    return res.status(400).json({ error: "Invalid verification query" });
+  }
   if (!code && !name) {
     return res.json({ found: false, results: [] });
   }
@@ -97,8 +119,9 @@ router.get("/verify", async (req: Request, res: Response) => {
     const conds = [];
     if (code) conds.push(eq(certificatesTable.code, code));
     if (name) conds.push(ilike(certificatesTable.fullName, `%${name}%`));
-    // Match either filter (OR) when both provided to be lenient.
-    const where = conds.length === 1 ? conds[0] : or(...conds);
+    // When both are present they must identify the same certificate. Using OR
+    // here would make a code lookup behave like a broad public name search.
+    const where = conds.length === 1 ? conds[0] : and(...conds);
     const rows = await db
       .select()
       .from(certificatesTable)
@@ -116,8 +139,9 @@ router.get("/verify", async (req: Request, res: Response) => {
 });
 
 // ── PUBLIC: single certificate by code (shareable) ───────────────────────
-router.get("/certificates/:code", async (req: Request, res: Response) => {
+router.get("/certificates/:code", publicCertificateLookupLimiter, async (req: Request, res: Response) => {
   const code = String(req.params.code ?? "").trim();
+  if (!code || code.length > 80) return res.status(400).json({ error: "invalid-code" });
   try {
     const [row] = await db
       .select()
@@ -132,7 +156,7 @@ router.get("/certificates/:code", async (req: Request, res: Response) => {
 });
 
 // ── PUBLIC: graduates registry (filtered, only showInRegistry=true) ──────
-router.get("/graduates", async (req: Request, res: Response) => {
+router.get("/graduates", graduatesRegistryLimiter, async (req: Request, res: Response) => {
   const type = String(req.query.type ?? "").trim();
   const program = String(req.query.program ?? "").trim();
   const country = String(req.query.country ?? "").trim();
@@ -242,7 +266,10 @@ router.get("/admin/certificates/export.csv", async (req: Request, res: Response)
     ];
     const escape = (v: unknown): string => {
       if (v === null || v === undefined) return "";
-      const s = v instanceof Date ? v.toISOString() : String(v);
+      let s = v instanceof Date ? v.toISOString() : String(v);
+      // Prevent spreadsheet applications from evaluating exported user data
+      // as a formula (CSV injection), including values with leading spaces.
+      if (/^[\t\r ]*[=+\-@]/.test(s)) s = `'${s}`;
       if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
       return s;
     };
@@ -359,8 +386,7 @@ router.post("/admin/certificates", async (req: Request, res: Response) => {
     }
     res.status(201).json({ certificate: row });
   } catch (err) {
-    const code = (err as { code?: string }).code;
-    if (code === "23505") {
+    if (isUniqueViolation(err)) {
       return res.status(409).json({
         error: "duplicate-code",
         message: "هذا الرقم مستخدم بالفعل لشهادة أخرى.",
@@ -427,8 +453,7 @@ router.patch("/admin/certificates/:id", async (req: Request, res: Response) => {
     }
     res.json({ certificate: row });
   } catch (err) {
-    const code = (err as { code?: string }).code;
-    if (code === "23505") {
+    if (isUniqueViolation(err)) {
       return res.status(409).json({
         error: "duplicate-code",
         message: "هذا الرقم مستخدم بالفعل لشهادة أخرى.",
@@ -480,13 +505,15 @@ router.get("/me/certificates", async (req: Request, res: Response) => {
   if (!req.isAuthenticated() || !req.user) {
     return res.status(401).json({ error: "Not authenticated" });
   }
+  const email = req.user.email;
+  if (!email) return res.status(400).json({ error: "Account email is missing" });
   try {
     const rows = await db
       .select()
       .from(certificatesTable)
       .where(or(
         eq(certificatesTable.userId, req.user.id),
-        eq(certificatesTable.email, req.user.email),
+        eq(certificatesTable.email, email),
       ))
       .orderBy(desc(certificatesTable.issueDate));
     res.json({

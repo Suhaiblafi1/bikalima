@@ -5,7 +5,9 @@ import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
+import { usePageMeta } from "@/hooks/use-page-meta";
 import { ShieldCheck, Search, AlertCircle, CheckCircle2, MessageCircle, ExternalLink } from "lucide-react";
+import { AR_LOCALE } from "@/lib/locale";
 
 type PublicCert = {
   code: string;
@@ -52,7 +54,7 @@ function getApiBase(): string {
 
 function formatDate(s: string | null): string {
   if (!s) return "—";
-  try { return new Date(s).toLocaleDateString("ar-EG", { year: "numeric", month: "long", day: "numeric" }); }
+  try { return new Date(s).toLocaleDateString(AR_LOCALE, { year: "numeric", month: "long", day: "numeric" }); }
   catch { return s; }
 }
 
@@ -84,6 +86,8 @@ export function CertificateCard({ cert }: { cert: PublicCert }) {
               src={cert.graduateImageUrl}
               alt={cert.fullName}
               className="w-20 h-20 rounded-full object-cover border-4 border-white shadow-md -mt-12"
+              loading="lazy"
+              decoding="async"
               onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
             />
           )}
@@ -158,6 +162,7 @@ export function CertificateCard({ cert }: { cert: PublicCert }) {
             alt="QR للتحقق"
             className="w-[160px] h-[160px] rounded-lg border border-border bg-white p-1"
             loading="lazy"
+            decoding="async"
           />
           <p className="text-[10px] text-muted-foreground text-center">امسح الرمز للتحقق المباشر</p>
         </div>
@@ -167,6 +172,7 @@ export function CertificateCard({ cert }: { cert: PublicCert }) {
 }
 
 export default function VerifyPage() {
+  usePageMeta({ title: "تحقق من شهادة", description: "تحقّق من صحة أي شهادة أو اعتماد صادر عن بكلمة برقم الشهادة أو الاسم.", canonicalPath: "/verify" });
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [loading, setLoading] = useState(false);

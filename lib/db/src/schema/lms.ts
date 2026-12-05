@@ -29,6 +29,10 @@ export const coursesTable = pgTable("courses", {
   trailerUrl: varchar("trailer_url"),
   price: integer("price"),
   discountPrice: integer("discount_price"),
+  recordedPrice: integer("recorded_price"),
+  zoomPrice: integer("zoom_price"),
+  blendedPrice: integer("blended_price"),
+  deliveryFormats: jsonb("delivery_formats").$type<Array<"recorded" | "zoom" | "blended">>(),
   level: varchar("level").$type<"beginner" | "intermediate" | "advanced">(),
   language: varchar("language").default("ar"),
   category: varchar("category"),
@@ -82,7 +86,7 @@ export const enrollmentsTable = pgTable("enrollments", {
   courseId: varchar("course_id").notNull().references(() => coursesTable.id, { onDelete: "cascade" }),
   status: varchar("status").$type<"active" | "completed" | "suspended">().notNull().default("active"),
   enrolledAt: timestamp("enrolled_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [uniqueIndex("uq_enrollments_user_course").on(table.userId, table.courseId)]);
 
 export const lessonProgressTable = pgTable("lesson_progress", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -90,7 +94,7 @@ export const lessonProgressTable = pgTable("lesson_progress", {
   lessonId: varchar("lesson_id").notNull().references(() => lessonsTable.id, { onDelete: "cascade" }),
   completed: boolean("completed").notNull().default(false),
   completedAt: timestamp("completed_at", { withTimezone: true }),
-});
+}, (table) => [uniqueIndex("uq_lesson_progress_user_lesson").on(table.userId, table.lessonId)]);
 
 export const lessonNotesTable = pgTable("lesson_notes", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -99,7 +103,7 @@ export const lessonNotesTable = pgTable("lesson_notes", {
   content: text("content").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [uniqueIndex("uq_lesson_notes_user_lesson").on(table.userId, table.lessonId)]);
 
 export const enrollmentRequestsTable = pgTable("enrollment_requests", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -130,6 +134,59 @@ export const enrollmentRequestsTable = pgTable("enrollment_requests", {
   lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const inPersonCoursesTable = pgTable("in_person_courses", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  courseId: varchar("course_id").references(() => coursesTable.id, { onDelete: "set null" }),
+  programId: varchar("program_id"),
+  titleAr: varchar("title_ar").notNull(),
+  titleEn: varchar("title_en").notNull(),
+  descriptionAr: text("description_ar"),
+  descriptionEn: text("description_en"),
+  organizationAr: varchar("organization_ar"),
+  organizationEn: varchar("organization_en"),
+  trainerAr: varchar("trainer_ar"),
+  trainerEn: varchar("trainer_en"),
+  locationAr: varchar("location_ar").notNull(),
+  locationEn: varchar("location_en").notNull(),
+  countryCode: varchar("country_code", { length: 2 }),
+  timezone: varchar("timezone").notNull().default("Asia/Amman"),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+  endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+  registrationDeadline: timestamp("registration_deadline", { withTimezone: true }),
+  capacity: integer("capacity").notNull(),
+  price: integer("price"),
+  currency: varchar("currency", { length: 3 }).notNull().default("JOD"),
+  status: varchar("status", { length: 20 }).$type<"draft" | "published" | "closed" | "cancelled">().notNull().default("draft"),
+  waitlistEnabled: boolean("waitlist_enabled").notNull().default(true),
+  createdById: varchar("created_by_id").references(() => usersTable.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+}, (table) => [
+  index("in_person_courses_starts_at_idx").on(table.startsAt),
+  index("in_person_courses_status_idx").on(table.status),
+]);
+
+export const inPersonCourseRegistrationsTable = pgTable("in_person_course_registrations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  eventId: varchar("event_id").notNull().references(() => inPersonCoursesTable.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").references(() => usersTable.id, { onDelete: "set null" }),
+  fullName: varchar("full_name").notNull(),
+  email: varchar("email").notNull(),
+  phone: varchar("phone").notNull(),
+  note: text("note"),
+  status: varchar("status", { length: 20 }).$type<"pending" | "confirmed" | "waitlisted" | "cancelled">().notNull().default("pending"),
+  manageTokenHash: varchar("manage_token_hash", { length: 64 }).notNull(),
+  reminderSentAt: timestamp("reminder_sent_at", { withTimezone: true }),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+  source: varchar("source").notNull().default("website"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+}, (table) => [
+  index("in_person_registrations_event_idx").on(table.eventId),
+  index("in_person_registrations_status_idx").on(table.status),
+  uniqueIndex("in_person_registrations_manage_token_unique").on(table.manageTokenHash),
+]);
 
 export const workbookOrdersTable = pgTable("workbook_orders", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -189,28 +246,120 @@ export const speechEvaluationsTable = pgTable("speech_evaluations", {
   // internal trainer account for scoping.
   assignedTrainerUserId: varchar("assigned_trainer_user_id").references(() => usersTable.id, { onDelete: "set null" }),
   leadSource: varchar("lead_source"),
+  privacyConsentAt: timestamp("privacy_consent_at", { withTimezone: true }),
+  privacyConsentVersion: varchar("privacy_consent_version", { length: 32 }),
+  retentionExpiresAt: timestamp("retention_expires_at", { withTimezone: true }),
   syncStatus: varchar("sync_status").$type<"pending" | "synced" | "error" | "skipped">().default("pending"),
   lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 
+export const discountCodesTable = pgTable("discount_codes", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  code: varchar("code", { length: 64 }).notNull(),
+  discountType: varchar("discount_type", { length: 16 }).$type<"percent" | "fixed">().notNull(),
+  discountValue: integer("discount_value").notNull(),
+  courseId: varchar("course_id").references(() => coursesTable.id, { onDelete: "cascade" }),
+  isActive: boolean("is_active").notNull().default(true),
+  startsAt: timestamp("starts_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  maxUses: integer("max_uses"),
+  usedCount: integer("used_count").notNull().default(0),
+  createdById: varchar("created_by_id").references(() => usersTable.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+}, (table) => [
+  uniqueIndex("discount_codes_code_unique").on(table.code),
+  index("discount_codes_course_idx").on(table.courseId),
+]);
+
 export const ordersTable = pgTable("orders", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   userId: varchar("user_id").references(() => usersTable.id, { onDelete: "set null" }),
   courseId: varchar("course_id").references(() => coursesTable.id, { onDelete: "set null" }),
+  deliveryFormat: varchar("delivery_format", { length: 16 }).$type<"recorded" | "zoom" | "blended">().notNull().default("recorded"),
   buyerName: varchar("buyer_name").notNull(),
   buyerEmail: varchar("buyer_email").notNull(),
   buyerPhone: varchar("buyer_phone").notNull(),
   amount: integer("amount"),
+  originalAmount: integer("original_amount"),
+  discountAmount: integer("discount_amount").notNull().default(0),
+  discountCodeId: varchar("discount_code_id").references(() => discountCodesTable.id, { onDelete: "set null" }),
+  discountCode: varchar("discount_code", { length: 64 }),
   currency: varchar("currency").default("JOD"),
+  // What the processor was actually asked for, when that differs from the
+  // price above. Stripe will not take JOD from a US-registered account, so a
+  // JOD price is converted before it is charged — and the amount check that
+  // guards against a tampered session needs the exact figure, which is why
+  // this is minor units in an integer rather than a rounded major amount.
+  // Null on orders that were charged in the price's own currency, and on every
+  // order that predates this column.
+  chargeAmountMinor: integer("charge_amount_minor"),
+  chargeCurrency: varchar("charge_currency", { length: 3 }),
   status: varchar("status").notNull().default("pending"),
+  paymentProvider: varchar("payment_provider", { length: 24 }),
+  paymentSessionId: varchar("payment_session_id"),
+  paymentIntentId: varchar("payment_intent_id"),
+  paidAt: timestamp("paid_at", { withTimezone: true }),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+  refundedAt: timestamp("refunded_at", { withTimezone: true }),
+  refundAmount: integer("refund_amount").notNull().default(0),
+  failureCode: varchar("failure_code"),
   paymentNotes: text("payment_notes"),
   adminNotes: text("admin_notes"),
   adminApprovedBy: varchar("admin_approved_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const discountCodeReservationsTable = pgTable("discount_code_reservations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  discountCodeId: varchar("discount_code_id").notNull().references(() => discountCodesTable.id, { onDelete: "cascade" }),
+  orderId: varchar("order_id").notNull().references(() => ordersTable.id, { onDelete: "cascade" }),
+  status: varchar("status", { length: 16 }).$type<"held" | "consumed" | "released" | "expired">().notNull().default("held"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  releasedAt: timestamp("released_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+}, (table) => [
+  uniqueIndex("discount_code_reservations_order_unique").on(table.orderId),
+  index("discount_code_reservations_code_status_idx").on(table.discountCodeId, table.status),
+  index("discount_code_reservations_expiry_idx").on(table.expiresAt),
+]);
+
+export const orderEventsTable = pgTable("order_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  orderId: varchar("order_id").notNull().references(() => ordersTable.id, { onDelete: "cascade" }),
+  type: varchar("type", { length: 48 }).notNull(),
+  providerEventId: varchar("provider_event_id"),
+  actorUserId: varchar("actor_user_id").references(() => usersTable.id, { onDelete: "set null" }),
+  data: jsonb("data").$type<Record<string, unknown>>(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("order_events_order_idx").on(table.orderId),
+  uniqueIndex("order_events_provider_event_unique").on(table.providerEventId),
+]);
+
+export const paymentWebhookEventsTable = pgTable("payment_webhook_events", {
+  id: varchar("id").primaryKey(),
+  provider: varchar("provider", { length: 24 }).notNull(),
+  eventType: varchar("event_type", { length: 80 }).notNull(),
+  processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const analyticsEventsTable = pgTable("analytics_events", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  anonymousId: varchar("anonymous_id", { length: 64 }).notNull(),
+  eventName: varchar("event_name", { length: 64 }).notNull(),
+  path: varchar("path", { length: 500 }).notNull(),
+  properties: jsonb("properties").$type<Record<string, string | number | boolean | null>>(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("analytics_events_created_idx").on(table.createdAt),
+  index("analytics_events_name_idx").on(table.eventName),
+]);
 
 export const reviewsTable = pgTable("reviews", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -358,6 +507,178 @@ export const workbooksTable = pgTable("workbooks", {
 }, (t) => [
   uniqueIndex("UQ_workbooks_slug").on(t.slug),
 ]);
+
+// ── Workbook reading: pages an admin authors, notes a learner writes ────
+// A workbook is sold through workbook_orders; its readable content lives
+// here, one row per page, so it can be read inside the platform instead of
+// only downloaded as a PDF. Authoring is admin-side; nothing is seeded.
+export const workbookPagesTable = pgTable(
+  "workbook_pages",
+  {
+    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+    workbookId: varchar("workbook_id").notNull().references(() => workbooksTable.id, { onDelete: "cascade" }),
+    pageNumber: integer("page_number").notNull(),
+    // Chapter / part label shown above the page title ("الفصل الثاني · النطاق اللفظي").
+    sectionAr: varchar("section_ar"),
+    sectionEn: varchar("section_en"),
+    titleAr: varchar("title_ar"),
+    titleEn: varchar("title_en"),
+    // Page prose. Paragraphs are separated by blank lines; rendered as text,
+    // never as HTML, so authored content can't inject markup.
+    bodyAr: text("body_ar").notNull(),
+    bodyEn: text("body_en"),
+    // Optional "تمرين الصفحة" callout.
+    exerciseAr: text("exercise_ar"),
+    exerciseEn: text("exercise_en"),
+    // What the learner does with that callout. "none" leaves it as prose to
+    // read; "text" collects a written answer; "video_link" collects a link to
+    // a recording of their own speech.
+    exerciseType: varchar("exercise_type", { length: 16 })
+      .$type<"none" | "text" | "video_link">()
+      .notNull()
+      .default("none"),
+    // How much a page's exercise is worth, and the skill its author had in
+    // mind. skillPoints is the ceiling: since migration 0014 a review earns a
+    // share of it rather than all or nothing.
+    //
+    // skillKey no longer decides where the points go — the rubric's criteria
+    // do, because one recording is evidence of four skills at once and a
+    // single column could only name one of them. It is kept for pages graded
+    // before 0014, whose award has to be read back against it to be taken
+    // back correctly, and as the author's stated intent for a page.
+    skillKey: varchar("skill_key", { length: 32 }),
+    skillPoints: integer("skill_points").notNull().default(0),
+    isPublished: boolean("is_published").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("uq_workbook_pages_number").on(t.workbookId, t.pageNumber),
+    index("idx_workbook_pages_workbook").on(t.workbookId, t.pageNumber),
+  ],
+);
+
+// A learner's private notes on a workbook page. Unlike lesson_notes there is
+// no one-per-page limit: a page can carry several notes, each optionally
+// anchored to a quoted passage the learner highlighted.
+export const workbookNotesTable = pgTable(
+  "workbook_notes",
+  {
+    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+    userId: varchar("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
+    workbookId: varchar("workbook_id").notNull().references(() => workbooksTable.id, { onDelete: "cascade" }),
+    pageId: varchar("page_id").notNull().references(() => workbookPagesTable.id, { onDelete: "cascade" }),
+    // The highlighted passage this note hangs off, when there is one.
+    quote: text("quote"),
+    content: text("content").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    index("idx_workbook_notes_user_workbook").on(t.userId, t.workbookId),
+    index("idx_workbook_notes_page").on(t.pageId),
+  ],
+);
+
+/**
+ * A learner's answer to one page's exercise, and the trainer's verdict on it.
+ *
+ * One row per learner per page (uq_workbook_submissions_user_page): a
+ * resubmission after "needs_revision" updates this row rather than adding a
+ * second, so the trainer's queue never shows the same exercise twice and the
+ * learner sees one continuous thread.
+ *
+ * awardedPoints records what the pass actually granted. Skill points are
+ * cumulative and a trainer may review the same row more than once, so the
+ * award has to be idempotent: crediting the difference against this column
+ * is what stops a second "pass" paying twice.
+ */
+export const workbookSubmissionsTable = pgTable(
+  "workbook_submissions",
+  {
+    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+    userId: varchar("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
+    // Denormalised from the page so a trainer's queue for one workbook is a
+    // single indexed read rather than a join through every page.
+    workbookId: varchar("workbook_id").notNull().references(() => workbooksTable.id, { onDelete: "cascade" }),
+    pageId: varchar("page_id").notNull().references(() => workbookPagesTable.id, { onDelete: "cascade" }),
+    // Written answer for a "text" exercise.
+    content: text("content"),
+    // Link to the learner's own recording for a "video_link" exercise.
+    videoUrl: text("video_url"),
+    status: varchar("status", { length: 16 })
+      .$type<"submitted" | "reviewed">()
+      .notNull()
+      .default("submitted"),
+    decision: varchar("decision", { length: 16 }).$type<"pass" | "needs_revision">(),
+    feedback: text("feedback"),
+    reviewedById: varchar("reviewed_by_id").references(() => usersTable.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    awardedPoints: integer("awarded_points").notNull().default(0),
+    // Which rubric was applied, and which revision of its wording. Stored
+    // rather than re-derived so a later reading of an old mark is honest: the
+    // descriptors get reworded, and a "3" awarded against version 1 must not
+    // silently become a "3" against version 2's stricter text.
+    rubricKey: varchar("rubric_key", { length: 24 }).$type<"text" | "video_link">(),
+    rubricVersion: integer("rubric_version"),
+    // The grader's level (1-4) per criterion key, and their note on each.
+    rubricScores: jsonb("rubric_scores").$type<Record<string, number>>(),
+    rubricNotes: jsonb("rubric_notes").$type<Record<string, string>>(),
+    // The share of the rubric's marks earned, 0-100. Denormalised so a queue
+    // or a progress list can show and sort by it without rescoring every row.
+    rubricPercent: integer("rubric_percent"),
+    // What this review paid into each skill. awardedPoints is its total; the
+    // breakdown is what makes a re-review settle correctly now that one pass
+    // touches several counters — a recording shows voice, body language,
+    // impact and composure at once, so it credits all four.
+    awardedBreakdown: jsonb("awarded_breakdown").$type<Record<string, number>>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("uq_workbook_submissions_user_page").on(t.userId, t.pageId),
+    index("idx_workbook_submissions_queue").on(t.workbookId, t.status),
+    index("idx_workbook_submissions_user").on(t.userId, t.workbookId),
+  ],
+);
+
+export type WorkbookPage = typeof workbookPagesTable.$inferSelect;
+export type WorkbookNote = typeof workbookNotesTable.$inferSelect;
+export type WorkbookSubmission = typeof workbookSubmissionsTable.$inferSelect;
+
+/**
+ * A speech someone found worth watching, and what they made of it.
+ *
+ * Sign-in is required — userId is not nullable — because the value of this box
+ * is a named person's judgement, and an anonymous form on a public page
+ * collects spam instead. The opinion is optional: a link with nothing said
+ * about it is still a useful pointer, and demanding a paragraph would lose
+ * most of them.
+ */
+export const speechSuggestionsTable = pgTable(
+  "speech_suggestions",
+  {
+    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+    userId: varchar("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
+    videoUrl: text("video_url").notNull(),
+    opinion: text("opinion"),
+    status: varchar("status", { length: 16 })
+      .$type<"new" | "reviewed" | "published" | "rejected">()
+      .notNull()
+      .default("new"),
+    adminNote: text("admin_note"),
+    reviewedById: varchar("reviewed_by_id").references(() => usersTable.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    index("idx_speech_suggestions_status").on(t.status, t.createdAt),
+    index("idx_speech_suggestions_user").on(t.userId),
+  ],
+);
+
+export type SpeechSuggestion = typeof speechSuggestionsTable.$inferSelect;
 
 // ── CMS: Field Media + embedded Media Analysis ──────────────────────────
 // "من الميدان" library. Each row carries the media metadata AND optional
@@ -600,6 +921,11 @@ export type Review = typeof reviewsTable.$inferSelect;
 export type Assignment = typeof assignmentsTable.$inferSelect;
 export type AssignmentSubmission = typeof assignmentSubmissionsTable.$inferSelect;
 export type SiteSettings = typeof siteSettingsTable.$inferSelect;
+export type DiscountCode = typeof discountCodesTable.$inferSelect;
+export type DiscountCodeReservation = typeof discountCodeReservationsTable.$inferSelect;
+export type InPersonCourse = typeof inPersonCoursesTable.$inferSelect;
+export type InPersonCourseRegistration = typeof inPersonCourseRegistrationsTable.$inferSelect;
+export type OrderEvent = typeof orderEventsTable.$inferSelect;
 export type HomePageSection = typeof homePageSectionsTable.$inferSelect;
 export type Workbook = typeof workbooksTable.$inferSelect;
 export type FieldMedia = typeof fieldMediaTable.$inferSelect;

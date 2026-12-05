@@ -1,10 +1,15 @@
 import { lazy, Suspense, useEffect } from "react";
 import { Switch, Route, Router as WouterRouter, useLocation, Redirect } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useAuth } from "@workspace/replit-auth-web";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { AdminRoute } from "@/components/route-guards";
+import {
+  AdminRoute,
+  ParentRoute,
+  RoleHomeRoute,
+  StudentRoute,
+  TrainerRoute,
+} from "@/components/route-guards";
 
 // Eager: small public pages that show on the most common landing flows
 // (home, program, checkout, login, confirmation). Keeping these eager
@@ -14,9 +19,14 @@ import ProgramPage from "@/pages/program";
 import CheckoutPage from "@/pages/checkout";
 import ConfirmationPage from "@/pages/confirmation";
 import LoginPage from "@/pages/login";
+import ForgotPasswordPage from "@/pages/forgot-password";
+import ResetPasswordPage from "@/pages/reset-password";
 import NotFound from "@/pages/not-found";
 import { LiveChatWidget } from "@/components/live-chat-widget";
 import { MobileStickyCta } from "@/components/mobile-sticky-cta";
+import { AnalyticsConsentBanner } from "@/components/analytics-consent";
+import { AppErrorBoundary, OfflineBanner } from "@/components/app-resilience";
+import { track } from "@/lib/analytics";
 
 // Lazy: heavy authenticated / admin / rarely-visited routes. These only
 // load when the user actually navigates to them, so an anonymous visitor
@@ -26,9 +36,16 @@ const Dashboard = lazy(() => import("@/pages/dashboard"));
 const TrainerDashboard = lazy(() => import("@/pages/trainer"));
 const ParentPage = lazy(() => import("@/pages/parent"));
 const LearnPage = lazy(() => import("@/pages/learn"));
-const InstructorReviewsPage = lazy(() => import("@/pages/instructor-reviews"));
 const GalleryPage = lazy(() => import("@/pages/gallery"));
+const LibraryPage = lazy(() => import("@/pages/library"));
+const InsightsIndexPage = lazy(() =>
+  import("@/pages/insights").then((m) => ({ default: m.InsightsIndex })),
+);
+const InsightArticlePage = lazy(() => import("@/pages/insights"));
+const AboutPage = lazy(() => import("@/pages/about"));
+const CareersPage = lazy(() => import("@/pages/careers"));
 const WorkbooksPage = lazy(() => import("@/pages/workbooks"));
+const WorkbookReaderPage = lazy(() => import("@/pages/workbook-reader"));
 const VerifyPage = lazy(() => import("@/pages/verify"));
 const VerifyEmailPage = lazy(() => import("@/pages/verify-email"));
 const CertificateDetailPage = lazy(() => import("@/pages/certificate-detail"));
@@ -52,6 +69,10 @@ const AdminAssignments = lazy(() => import("@/pages/admin/assignments"));
 const AdminReviews = lazy(() => import("@/pages/admin/reviews"));
 const AdminSpeechEvaluations = lazy(() => import("@/pages/admin/speech-evaluations"));
 const AdminSettings = lazy(() => import("@/pages/admin/settings"));
+const AdminDiscountCodes = lazy(() => import("@/pages/admin/discount-codes"));
+const AdminInPersonCourses = lazy(() => import("@/pages/admin/in-person-courses"));
+const AdminAnalytics = lazy(() => import("@/pages/admin/analytics"));
+const ManageRegistration = lazy(() => import("@/pages/manage-registration"));
 const AdminHomePage = lazy(() => import("@/pages/admin/home-page"));
 const AdminWorkbooksCms = lazy(() => import("@/pages/admin/workbooks"));
 const AdminFieldMedia = lazy(() => import("@/pages/admin/field-media"));
@@ -90,6 +111,7 @@ function ScrollToTop() {
   useEffect(() => {
     if (window.location.hash) return;
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    track("page_view");
   }, [location]);
   return null;
 }
@@ -108,34 +130,26 @@ function RouteFallback() {
  * is requested, so anonymous users hitting /dashboard?redirect=... only
  * download the small login chunk.
  */
-function DashboardRoute() {
-  const { isLoading, isAuthenticated } = useAuth();
-  if (isLoading) return <RouteFallback />;
-  if (!isAuthenticated) {
-    const currentRedirect = typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("redirect")
-      : null;
-    const target = currentRedirect && currentRedirect.startsWith("/") && !currentRedirect.startsWith("//")
-      ? currentRedirect
-      : "/dashboard";
-    return <Redirect to={`/login?redirect=${encodeURIComponent(target)}`} replace />;
-  }
-  return <Dashboard />;
-}
-
 function AppRouter() {
   return (
     <Suspense fallback={<RouteFallback />}>
       <Switch>
         <Route path="/" component={Home} />
         <Route path="/login" component={LoginPage} />
-        <Route path="/dashboard" component={DashboardRoute} />
-        <Route path="/parent" component={ParentPage} />
+        <Route path="/forgot-password" component={ForgotPasswordPage} />
+        <Route path="/reset-password" component={ResetPasswordPage} />
+        <Route path="/platform" component={RoleHomeRoute} />
+        <Route path="/dashboard">
+          {() => <StudentRoute><Dashboard /></StudentRoute>}
+        </Route>
+        <Route path="/parent">
+          {() => <ParentRoute><ParentPage /></ParentRoute>}
+        </Route>
         <Route path="/admin">
           {() => <Redirect to="/admin/overview" />}
         </Route>
         <Route path="/trainer">
-          {() => (<AdminRoute><TrainerDashboard /></AdminRoute>)}
+          {() => (<TrainerRoute><TrainerDashboard /></TrainerRoute>)}
         </Route>
         <Route path="/admin/overview">
           {() => (<AdminRoute><AdminOverview /></AdminRoute>)}
@@ -211,6 +225,16 @@ function AppRouter() {
         <Route path="/admin/settings">
           {() => (<AdminRoute><AdminSettings /></AdminRoute>)}
         </Route>
+        <Route path="/admin/discount-codes">
+          {() => (<AdminRoute><AdminDiscountCodes /></AdminRoute>)}
+        </Route>
+        <Route path="/admin/in-person-courses">
+          {() => (<AdminRoute><AdminInPersonCourses /></AdminRoute>)}
+        </Route>
+        <Route path="/admin/analytics">
+          {() => (<AdminRoute><AdminAnalytics /></AdminRoute>)}
+        </Route>
+        <Route path="/manage-registration" component={ManageRegistration} />
         <Route path="/suhaib/speak-with-confidence" component={SuhaibSpeakPage} />
         <Route path="/privacy" component={PrivacyPage} />
         <Route path="/terms" component={TermsPage} />
@@ -224,6 +248,16 @@ function AppRouter() {
           {() => (<AdminRoute><AdminPoliciesPage /></AdminRoute>)}
         </Route>
         <Route path="/gallery" component={GalleryPage} />
+        <Route path="/library" component={LibraryPage} />
+        {/* The article route is declared before the index so wouter does not
+            match "/insights" against the parameterised path. */}
+        <Route path="/insights/:slug" component={InsightArticlePage} />
+        <Route path="/insights" component={InsightsIndexPage} />
+        <Route path="/about" component={AboutPage} />
+        <Route path="/careers" component={CareersPage} />
+        <Route path="/workbooks/:slug/read">
+          {() => <StudentRoute><WorkbookReaderPage /></StudentRoute>}
+        </Route>
         <Route path="/workbooks" component={WorkbooksPage} />
         <Route path="/verify" component={VerifyPage} />
         <Route path="/verify-email" component={VerifyEmailPage} />
@@ -233,8 +267,9 @@ function AppRouter() {
         </Route>
         <Route path="/checkout" component={CheckoutPage} />
         <Route path="/confirmation" component={ConfirmationPage} />
-        <Route path="/courses/:slug/learn" component={LearnPage} />
-        <Route path="/instructor/reviews" component={InstructorReviewsPage} />
+        <Route path="/courses/:slug/learn">
+          {() => <StudentRoute><LearnPage /></StudentRoute>}
+        </Route>
         <Route path="/courses/:slug">
           {(params) => {
             const programId = SLUG_TO_PROGRAM_ID[params.slug];
@@ -276,17 +311,28 @@ function LiveChatGate() {
 
 function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-          <ScrollToTop />
-          <AppRouter />
-          <LiveChatGate />
-          <MobileStickyCta />
-        </WouterRouter>
-        <Toaster />
-      </TooltipProvider>
-    </QueryClientProvider>
+    <AppErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
+            <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:start-3 focus:z-[200] focus:rounded-lg focus:bg-primary focus:px-4 focus:py-2 focus:text-white">تجاوز إلى المحتوى</a>
+            <OfflineBanner />
+            <ScrollToTop />
+            {/* The skip link's target is the page's own <main>, not this
+                wrapper: this element contains the header too, so focusing it
+                left the next Tab landing on the site logo and walking through
+                every header control — exactly what the link exists to avoid.
+                Each page carries id="main-content" on its <main> instead, and
+                only one <main> is mounted at a time. */}
+            <AppRouter />
+            <LiveChatGate />
+            <MobileStickyCta />
+            <AnalyticsConsentBanner />
+          </WouterRouter>
+          <Toaster />
+        </TooltipProvider>
+      </QueryClientProvider>
+    </AppErrorBoundary>
   );
 }
 

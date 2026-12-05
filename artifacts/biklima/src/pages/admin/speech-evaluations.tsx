@@ -3,11 +3,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Mic2, ExternalLink, ChevronDown, ChevronUp, Mail, Phone, Calendar, Send, Save, CheckCircle2, AlertCircle, Sparkles } from "lucide-react";
+import { Mic2, ExternalLink, ChevronDown, ChevronUp, Mail, Phone, Calendar, Send, Save, CheckCircle2, AlertCircle } from "lucide-react";
+import { SPEECH_EVAL_RUBRIC, bandFor } from "@workspace/assessment";
 import { AdminLayout } from "./_layout";
 import { TrainerNotesPanel } from "@/components/trainer-notes-panel";
 import { useMe } from "@/hooks/use-me";
-import { useFeatureFlag } from "@/hooks/use-feature-flag";
 import {
   useApiFetch,
   StatusBadge,
@@ -17,6 +17,59 @@ import {
   type SpeechEvaluationRecord,
   type TrainerOption,
 } from "./_shared";
+import { AR_LOCALE } from "@/lib/locale";
+
+/**
+ * The four described bands for one criterion, with the current score's band
+ * marked. The descriptors are the point: a grader who has read "لحظة واحدة
+ * على الأقلّ يستطيع السامع أن يحكيها لغيره بعد أيام" and one who has read
+ * nothing are not applying the same standard, however close their numbers
+ * happen to land.
+ */
+function BandPicker({
+  criterionKey,
+  score,
+  onPick,
+  evaluationId,
+}: {
+  criterionKey: string;
+  score: number | null;
+  onPick: (value: number) => void;
+  evaluationId: string;
+}) {
+  const criterion = SPEECH_EVAL_RUBRIC.criteria.find((c) => c.key === criterionKey);
+  if (!criterion) return null;
+  const current = bandFor(SPEECH_EVAL_RUBRIC, criterionKey, score);
+
+  return (
+    <div className="mt-1 space-y-1" data-testid={`rubric-bands-${criterionKey}-${evaluationId}`}>
+      {criterion.bands.map((band) => {
+        const on = current?.from === band.from;
+        return (
+          <button
+            key={band.from}
+            type="button"
+            onClick={() => onPick(band.represents)}
+            aria-pressed={on}
+            className={`flex w-full items-start gap-2 rounded-md border p-1.5 text-start transition-colors ${
+              on ? "border-primary bg-primary/5" : "border-border/60 hover:border-primary/40"
+            }`}
+            data-testid={`rubric-band-${criterionKey}-${band.from}`}
+          >
+            <span
+              className={`mt-px shrink-0 rounded px-1 py-0.5 text-[9px] font-bold tabular-nums ${
+                on ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+              }`}
+            >
+              {band.from}–{band.to} · {band.labelAr}
+            </span>
+            <span className="text-[11px] leading-relaxed text-foreground/75">{band.descriptorAr}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 type Toast = { type: "success" | "error"; text: string } | null;
 
@@ -65,7 +118,6 @@ function RubricEditor({
   const [feedback, setFeedback] = useState<string>(evaluation.trainerFeedback ?? "");
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const aiEvalEnabled = useFeatureFlag("ai_evaluation");
 
   const numericRubric = useMemo(() => {
     const out: number[] = [];
@@ -208,6 +260,18 @@ function RubricEditor({
                   data-testid={`rubric-${c.key}-${evaluation.id}`}
                 />
               </div>
+              {/* What a number on this criterion means. Seven bare 0–100 inputs
+                  gave a grader no definition of any criterion and a scale
+                  precise enough to invite a choice between 71 and 74 that
+                  nobody could defend. Clicking a band records its middle; the
+                  input above still takes any value, so evaluations already
+                  recorded keep their exact scores. */}
+              <BandPicker
+                criterionKey={c.key}
+                score={rubric[c.key] === "" ? null : Number(rubric[c.key])}
+                onPick={(value) => setRubric((p) => ({ ...p, [c.key]: value }))}
+                evaluationId={evaluation.id}
+              />
               <Textarea
                 value={notes[c.key] ?? ""}
                 onChange={(e) => setNotes((p) => ({ ...p, [c.key]: e.target.value.slice(0, 2000) }))}
@@ -259,20 +323,6 @@ function RubricEditor({
       )}
 
       <div className="flex flex-wrap gap-2 justify-end pt-1">
-        {aiEvalEnabled && (
-          <Button
-            variant="outline"
-            size="sm"
-            type="button"
-            disabled
-            title="سيتم تفعيل التقييم بالذكاء الاصطناعي قريباً"
-            className="rounded-full"
-            data-testid={`ai-evaluate-${evaluation.id}`}
-          >
-            <Sparkles className="w-3.5 h-3.5 me-1" />
-            اقتراح تقرير بالذكاء الاصطناعي
-          </Button>
-        )}
         <Button
           variant="outline"
           size="sm"
@@ -299,7 +349,13 @@ function RubricEditor({
   );
 }
 
-export default function AdminSpeechEvaluationsPage() {
+export default function AdminSpeechEvaluationsPage({
+  standalone = true,
+  initialEvaluationId,
+}: {
+  standalone?: boolean;
+  initialEvaluationId?: string | null;
+} = {}) {
   const apiFetch = useApiFetch();
   const { user: me, role } = useMe();
   const [items, setItems] = useState<SpeechEvaluationRecord[]>([]);
@@ -334,6 +390,15 @@ export default function AdminSpeechEvaluationsPage() {
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
+  useEffect(() => {
+    if (!initialEvaluationId || !items.some((item) => item.id === initialEvaluationId)) return;
+    setExpandedId(initialEvaluationId);
+    requestAnimationFrame(() => {
+      document.querySelector(`[data-evaluation-id="${CSS.escape(initialEvaluationId)}"]`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }, [initialEvaluationId, items]);
+
   const updateStatus = async (id: string, status: SpeechEvaluationRecord["status"]) => {
     const res = await apiFetch(`/admin/speech-evaluations/${id}`, {
       method: "PATCH",
@@ -360,8 +425,9 @@ export default function AdminSpeechEvaluationsPage() {
     return m;
   }, [items]);
 
-  return (
-    <AdminLayout activeKey="speech-evaluations">
+  const content = (
+    <>
+      <h1 className="sr-only">طلبات تقييم الفيديو البشرية</h1>
       <Card>
         <CardContent className="p-5">
           <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
@@ -437,7 +503,7 @@ export default function AdminSpeechEvaluationsPage() {
                   const waPhone = i.phone.replace(/[^0-9]/g, "");
                   return (
                     <>
-                      <tr key={i.id} className="border-b border-border/30 hover:bg-muted/20">
+                      <tr key={i.id} data-evaluation-id={i.id} className={`border-b border-border/30 hover:bg-muted/20 ${initialEvaluationId === i.id ? "bg-primary/5" : ""}`}>
                         <td className="py-2 px-2 align-top">
                           <button
                             onClick={() => setExpandedId(isOpen ? null : i.id)}
@@ -496,7 +562,7 @@ export default function AdminSpeechEvaluationsPage() {
                         <td className="py-2 px-3 text-xs text-muted-foreground align-top whitespace-nowrap">
                           <span className="inline-flex items-center gap-1">
                             <Calendar className="w-3 h-3" />
-                            {new Date(i.createdAt).toLocaleDateString("ar-SA")}
+                            {new Date(i.createdAt).toLocaleDateString(AR_LOCALE)}
                           </span>
                         </td>
                         <td className="py-2 px-3 text-end align-top">
@@ -562,6 +628,8 @@ export default function AdminSpeechEvaluationsPage() {
           </div>
         </CardContent>
       </Card>
-    </AdminLayout>
+    </>
   );
+
+  return standalone ? <AdminLayout activeKey="speech-evaluations">{content}</AdminLayout> : content;
 }

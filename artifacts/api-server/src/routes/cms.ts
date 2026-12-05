@@ -10,6 +10,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { requireRole, requireSupervisorOrAdmin } from "../lib/admin.js";
 import { HOME_SECTION_KEYS, isSectionKey } from "../cms/sections-schema.js";
 import { SECTION_DEFAULTS } from "../cms/sections-defaults.js";
+import { isUniqueViolation } from "../lib/db-errors.js";
 
 // Allow trainers to also manage the field-media library + analysis (UI shows
 // the page to admin+trainer; keep the API authorization aligned with that).
@@ -143,12 +144,16 @@ router.put("/admin/home-sections/:key", async (req: Request, res: Response) => {
 // Public read (only published + visible). If the table has not been seeded
 // yet, synthesize default rows inline so the public site never sees an empty
 // CMS payload. The defaults match what the admin seed inserts on first hit.
-router.get("/home-sections", async (_req: Request, res: Response) => {
+router.get("/home-sections", async (req: Request, res: Response) => {
   try {
     const rows = await db
       .select()
       .from(homePageSectionsTable)
       .where(and(eq(homePageSectionsTable.status, "published"), eq(homePageSectionsTable.visible, true)));
+    // Published, visible sections carry no per-caller content — both the real
+    // rows and the synthesized defaults below are the same for everyone. Set
+    // once here so neither branch can be given the header and not the other.
+    res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
     if (rows.length === 0) {
       const synthetic = HOME_SECTION_KEYS.map((key, idx) => {
         const defaults = SECTION_DEFAULTS[key];
@@ -168,6 +173,7 @@ router.get("/home-sections", async (_req: Request, res: Response) => {
     }
     res.json({ sections: rows });
   } catch (err) {
+    req.log.error({ err }, "GET /home-sections failed");
     res.status(500).json({ error: "Failed to load home sections" });
   }
 });
@@ -235,8 +241,7 @@ router.post("/admin/workbooks", async (req: Request, res: Response) => {
     await logActivity(req, "create", "workbook", row.id, `Created workbook "${row.titleAr}"`);
     res.status(201).json({ workbook: row });
   } catch (err) {
-    const code = (err as { code?: string }).code;
-    if (code === "23505") {
+    if (isUniqueViolation(err)) {
       return res.status(409).json({ error: "duplicate-slug", message: "هذا الـ slug مستخدم بالفعل لكراسة أخرى." });
     }
     req.log.error({ err }, "Failed to create workbook");
@@ -267,8 +272,7 @@ router.patch("/admin/workbooks/:id", async (req: Request, res: Response) => {
     await logActivity(req, "update", "workbook", row.id, `Updated workbook "${row.titleAr}"`);
     res.json({ workbook: row });
   } catch (err) {
-    const code = (err as { code?: string }).code;
-    if (code === "23505") {
+    if (isUniqueViolation(err)) {
       return res.status(409).json({ error: "duplicate-slug", message: "هذا الـ slug مستخدم بالفعل لكراسة أخرى." });
     }
     req.log.error({ err, id }, "Failed to update workbook");
@@ -291,7 +295,7 @@ router.delete("/admin/workbooks/:id", async (req: Request, res: Response) => {
 });
 
 // Public read
-router.get("/workbooks-cms", async (_req: Request, res: Response) => {
+router.get("/workbooks-cms", async (req: Request, res: Response) => {
   try {
     const rows = await db
       .select()
@@ -300,6 +304,7 @@ router.get("/workbooks-cms", async (_req: Request, res: Response) => {
       .orderBy(workbooksTable.orderIndex);
     res.json({ workbooks: rows });
   } catch (err) {
+    req.log.error({ err }, "GET /workbooks-cms failed");
     res.status(500).json({ error: "Failed to load workbooks" });
   }
 });
@@ -436,8 +441,9 @@ router.delete("/admin/field-media/:id", async (req: Request, res: Response) => {
   }
 });
 
-// Generate a draft analysis template for a media item. Pure scaffold for
-// now — the trainer edits and refines it. Future work: call an AI model.
+// Generate a neutral editorial scaffold for a media item. The trainer remains
+// fully responsible for writing and refining the analysis; no AI evaluation is
+// performed here or planned for this workflow.
 router.post("/admin/field-media/:id/generate-analysis", async (req: Request, res: Response) => {
   if (!requireFieldMediaAccess(req, res)) return;
   const { id } = req.params;
@@ -489,6 +495,7 @@ router.get("/field-media", async (req: Request, res: Response) => {
       : rows;
     res.json({ items: filtered });
   } catch (err) {
+    req.log.error({ err }, "GET /field-media failed");
     res.status(500).json({ error: "Failed to load field media" });
   }
 });

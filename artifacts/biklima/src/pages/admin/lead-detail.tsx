@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, type ReactElement } from "react";
 import { useLocation } from "wouter";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import {
   useApiFetch, LEAD_STATUS_OPTIONS, INTEREST_SCORE_OPTIONS, LEAD_SOURCE_LABELS,
   leadStatusLabel, leadStatusColor,
 } from "./_shared";
+import { AR_LOCALE } from "@/lib/locale";
 
 type Lead = {
   id: string; fullName: string; phone: string | null; email: string | null;
@@ -40,7 +41,7 @@ type Linked = {
   chatThreads: Array<{ id: string; status: string; lastMessageAt: string | null }>;
 };
 
-const ACTIVITY_ICONS: Record<string, JSX.Element> = {
+const ACTIVITY_ICONS: Record<string, ReactElement> = {
   linked_enrollment: <GraduationCap className="w-3.5 h-3.5 text-emerald-600" />,
   linked_workbook_order: <FileText className="w-3.5 h-3.5 text-purple-600" />,
   linked_speech_evaluation: <Mic2 className="w-3.5 h-3.5 text-blue-600" />,
@@ -55,7 +56,7 @@ const ACTIVITY_ICONS: Record<string, JSX.Element> = {
 function fmt(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
-  return d.toLocaleString("ar", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleString(AR_LOCALE, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 export default function AdminLeadDetailPage({ id }: { id: string }) {
@@ -163,7 +164,7 @@ export default function AdminLeadDetailPage({ id }: { id: string }) {
           <Card>
             <CardContent className="p-4 space-y-2.5">
               <div>
-                <h2 className="text-lg font-bold">{lead.fullName}</h2>
+                <h1 className="text-lg font-bold">{lead.fullName}</h1>
                 <p className="text-[11px] text-muted-foreground">{LEAD_SOURCE_LABELS[lead.source] ?? lead.source} · {fmt(lead.createdAt)}</p>
               </div>
               <div className="space-y-1.5 text-xs" dir="ltr">
@@ -291,7 +292,7 @@ export default function AdminLeadDetailPage({ id }: { id: string }) {
   );
 }
 
-function LinkedRow({ icon, label, count }: { icon: JSX.Element; label: string; count: number }) {
+function LinkedRow({ icon, label, count }: { icon: ReactElement; label: string; count: number }) {
   return (
     <div className="flex items-center justify-between p-1.5 rounded bg-muted/20">
       <span className="flex items-center gap-1.5 text-foreground/80">{icon} {label}</span>

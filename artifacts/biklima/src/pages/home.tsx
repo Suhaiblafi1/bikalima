@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ChevronDown,
@@ -9,7 +9,6 @@ import {
   Users,
   GraduationCap,
   CheckCircle2,
-  Quote,
   Star,
   MessageCircle,
   X,
@@ -56,62 +55,37 @@ import { useToast } from "@/hooks/use-toast";
 
 import { useLocation } from "wouter";
 import { T, type Lang } from "../translations";
-import { programs, testimonials as testimonialsData, getLocalizedProgram, RECORDED_PRICES, upcomingEvents, EVENT_COUNTRIES } from "../programsData";
-import { galleryPhotos, speechPhotos, allPhotos, videoLibrary, type VideoCategory } from "../galleryData";
+import { programs, testimonials as testimonialsData, getLocalizedProgram, RECORDED_PRICES, EVENT_COUNTRIES } from "../programsData";
+import { galleryPhotos, speechPhotos, allPhotos, videoLibrary, photoName, photoOpenLabel, type VideoCategory } from "../galleryData";
 import { useAuth } from "@workspace/replit-auth-web";
 import { useLang } from "@/hooks/useLang";
 import { useCurrency, PROGRAM_SLUGS, PROGRAM_PAGE_SLUGS, getBaseUrl } from "@/lib/site-config";
+import { HeroQuote, HeroQuoteTicker } from "@/components/hero-quote";
+import { ResponsiveImage } from "@/components/responsive-image";
+import { PUBLISHED_FIGURES, formatFigure } from "@/publishedFigures";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
-import { ProgramQuiz } from "@/components/program-quiz";
 import { SpeechEvaluationForm } from "@/components/speech-evaluation-form";
 import { StatsSection } from "@/components/stats-section";
 import { trackProgramDetailsClick } from "@/lib/analytics";
+import { scrollToPageSection, scrollToPageSectionWhenReady } from "@/lib/utils";
 import { Star as StarIcon } from "lucide-react";
 import { TestimonialsSection } from "@/components/testimonials-section";
 import { BeforeAfterSection } from "@/components/before-after-section";
 import { JourneyCta } from "@/components/journey-cta";
 import { EnrollmentWizard } from "@/components/enrollment-wizard";
-import { ExternalLinkDialog } from "@/components/external-link-dialog";
+import { UpcomingCourseRegistration, type InPersonCoursePublic } from "@/components/upcoming-course-registration";
 import { useHomeSections } from "@/hooks/use-home-sections";
 import { useFeatureFlag } from "@/hooks/use-feature-flag";
 import { usePageMeta } from "@/hooks/use-page-meta";
+import { useStructuredData, graph, faqPage as faqPageSchema, reviews as reviewsSchema } from "@/hooks/use-structured-data";
 import { getSectionContent } from "@/cms/sections-schema";
 
 import imgHeroCollage from "@assets/speeches_1774983233277.jpeg";
 import imgTedx from "@assets/42267697_10160981969510644_1547980864304971776_n_1774982322778.jpg";
 import imgZoom from "@assets/image_1775134223693.png";
+import { wisdomFor } from "@/wisdomContent";
 
-type WisdomArticle = {
-  source: string;
-  category: string;
-  icon: React.ReactNode;
-  quote: string;
-  body: string;
-};
-
-const wisdomArticles: Record<Lang, WisdomArticle[]> = {
-  ar: [
-    { source: "كراسة المتدرب", category: "النطاق الذهني", icon: <Lightbulb className="w-5 h-5" />, quote: "الثقة لا تُعطى، تُبنى.", body: "وبناؤها يبدأ من أعمق نقطة في الداخل — من صورتك عن نفسك لحظة الكلام. كثيرون يبحثون عن تقنيات الإلقاء وينسون أن المشكلة الحقيقية ليست في اللسان بل في العقل. قبل أن تُصلح ما يسمعه الجمهور، أصلح ما تسمعه أنت من نفسك." },
-    { source: "كراسة المتدرب", category: "النطاق اللفظي", icon: <Mic2 className="w-5 h-5" />, quote: "رَبِّ اشْرَحْ لِي صَدْرِي، وَيَسِّرْ لِي أَمْرِي، وَاحْلُلْ عُقْدَةً مِن لِّسَانِي يَفْقَهُوا قَوْلِي.", body: "حتى الأنبياء دعوا الله أن يُيسّر لهم البيان. اللسان الفصيح دعوة قبل أن يكون مهارة — طلبها موسى عليه السلام حين أُرسل. فإن كان أكلم البشر وأعظمهم رسالةً قد طلب من ربه أن يُحلّ عقدة لسانه، فلا عيب في أن تطلب أنت أيضاً أن يُيسّر الله لك الكلمة." },
-    { source: "برنامج المعلمين وأولياء الأمور", category: "الفجوة بين الأجيال", icon: <Heart className="w-5 h-5" />, quote: "٧٠٪ من الناس يعانون من رهاب التحدث.", body: "والسبب الأول ليس الجمهور، بل البيئة التي نشأوا فيها. كل طفل خجول كان يوماً طفلاً لم يُتَح له أن يُسمع بشكل صحيح. الخوف من الكلام لا يُولد مع الإنسان — بل يُزرع." },
-    { source: "برنامج المعلمين وأولياء الأمور", category: "دور المربّي", icon: <Users className="w-5 h-5" />, quote: "الكلمة التي تقولها لطفل في لحظة الحاجة قد تُشكّل صوته طوال حياته — أو تُصمته.", body: "لا يحتاج الطفل مدرباً فصيحاً فقط، بل بيئة تؤمن بأن صوته يستحق أن يُسمع. المربّي الواعي لا يصحح فقط، بل يفتح مساحة للتعبير دون خوف." },
-    { source: "كراسة الخطيب الصغير", category: "فلسفة التعليم", icon: <Star className="w-5 h-5" />, quote: "الطفل الذي يتعلم الكلام بثقة اليوم هو القائد الذي يُغيّر غرفته غداً.", body: "الخطابة للأطفال ليست نشاطاً إضافياً، هي استثمار في شخصية كاملة. الطفل الذي يتعلم أن يُعبّر عن فكرة بوضوح يكتسب أكثر من مهارة — يكتسب شجاعة اجتماعية وثقة داخلية." },
-    { source: "برنامج المدرب المعتمد", category: "رسالة المدرب", icon: <Feather className="w-5 h-5" />, quote: "المدرب الحقيقي لا يُعلّم الناس كيف يتكلمون — بل يُعيد إليهم الإيمان بأن ما يقولونه يستحق أن يُسمع.", body: "حين تصبح مدرباً، تتضاعف مسؤوليتك: أنت تصنع أثراً ثم توكّله لآخرين ليصنعوا أثراً من بعدك." },
-    { source: "كراسة المتدرب", category: "الخوف وقوة الكلام", icon: <Sparkles className="w-5 h-5" />, quote: "الخوف من الكلام ليس عدوك — إنه إشارة إلى أن ما تقوله مهم.", body: "التوتر قبل الخطاب ليس ضعفاً — بل إشعال. الجسم يُعبّئ طاقة لأن اللحظة مهمة. المتحدثون المحترفون لا يتخلصون من الخوف بل يُحوّلونه." },
-    { source: "برنامج المدرب المعتمد", category: "الصوت والهوية", icon: <Globe className="w-5 h-5" />, quote: "صوتك هو أكثر من أداة — إنه توقيعك في كل غرفة تدخلها.", body: "لا يوجد صوتان متطابقان في العالم. صوتك يحمل تاريخك، وثقافتك، ورؤيتك للعالم. لذلك التدريب على الخطابة ليس عن تقليد الآخرين — بل عن اكتشاف نسختك الأقوى." },
-  ],
-  en: [
-    { source: "The Trainee's Workbook", category: "The Mental Domain", icon: <Lightbulb className="w-5 h-5" />, quote: "Confidence is not given — it is built.", body: "And it begins from the deepest point inside — from the image you hold of yourself in the moment of speaking. Many search for delivery techniques and forget that the real problem is not in the tongue but in the mind." },
-    { source: "The Trainee's Workbook", category: "The Verbal Domain", icon: <Mic2 className="w-5 h-5" />, quote: "Even the greatest of prophets sought ease of articulation.", body: "Public speaking is a calling before it is a skill — a gift worth asking for from above. An eloquent tongue is not merely a rhetorical tool — it is a bridge between the heart and the world." },
-    { source: "Educators & Parents Program", category: "The Generational Gap", icon: <Heart className="w-5 h-5" />, quote: "70% of people suffer from the fear of public speaking.", body: "And the primary cause is not the audience — it is the environment they grew up in. Every shy child was once a child who was never properly heard." },
-    { source: "Educators & Parents Program", category: "The Educator's Role", icon: <Users className="w-5 h-5" />, quote: "The word you say to a child in their moment of need may shape their voice for life — or silence it.", body: "A child doesn't need just an eloquent trainer — they need an environment that believes their voice deserves to be heard." },
-    { source: "The Young Speaker's Workbook", category: "Philosophy of Education", icon: <Star className="w-5 h-5" />, quote: "The child who learns to speak with confidence today is the leader who changes the room tomorrow.", body: "Public speaking for children is not an extra-curricular activity — it is an investment in a complete personality." },
-    { source: "The Certified Trainer Program", category: "The Trainer's Mission", icon: <Feather className="w-5 h-5" />, quote: "The real trainer doesn't teach people how to speak — they restore their belief that what they say deserves to be heard.", body: "When you become a trainer, your responsibility multiplies: you create impact and then entrust it to others to create impact after you." },
-    { source: "The Trainee's Workbook", category: "Fear and the Power of Words", icon: <Sparkles className="w-5 h-5" />, quote: "Fear of speaking is not your enemy — it is a signal that what you have to say matters.", body: "Nervousness before a speech is not weakness — it is ignition. The body mobilizes energy because the moment is important. Professional speakers don't eliminate fear — they transform it." },
-    { source: "The Certified Trainer Program", category: "Voice and Identity", icon: <Globe className="w-5 h-5" />, quote: "Your voice is more than a tool — it is your signature in every room you enter.", body: "No two voices in the world are identical. Your voice carries your history, your culture, and your worldview. That is why public speaking training is not about imitating others — it's about discovering your strongest version." },
-  ],
-};
 
 const AR_DAYS = ["أحد", "إثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة", "سبت"];
 const EN_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -168,17 +142,25 @@ export default function Home() {
   const { cms } = useHomeSections();
   const { user: _user, isLoading: _authLoading, isAuthenticated: _isAuthenticated, logout: _logout } = useAuth();
   const [, navigate] = useLocation();
-  const articles = wisdomArticles[lang];
+  const articles = wisdomFor(lang);
   const faqItems = t.faq.items;
+  // The home page renders these same questions, which is Google's condition
+  // for the FAQ rich result. Organization and WebSite are static in
+  // index.html, so this adds only what varies.
   const localizedPrograms = programs.map((p) => getLocalizedProgram(p, lang));
   const localizedTestimonials = testimonialsData[lang];
+  // The testimonials rendered further down, marked up so they can be read as
+  // reviews rather than as anonymous prose. No ratings — see reviewsSchema.
+  useStructuredData(
+    graph(faqPageSchema(faqItems), ...(reviewsSchema(localizedTestimonials) ?? [])),
+  );
 
   const [galleryTab, setGalleryTab] = useState<"cohorts" | "speeches">("cohorts");
   const [faqPage, setFaqPage] = useState(0);
   const [trainingMode, setTrainingMode] = useState<"combined" | "group-inperson" | "private">("combined");
   const [applicantType, setApplicantType] = useState<"individual" | "institution">("individual");
-  const [heroQuoteIdx, setHeroQuoteIdx] = useState(0);
   const [bioPageIdx, setBioPageIdx] = useState(0);
+  const [showBioMobile, setShowBioMobile] = useState(false);
   const [showZoomModal, setShowZoomModal] = useState(false);
   const [consultDate, setConsultDate] = useState<string | null>(null);
   const [consultTime, setConsultTime] = useState<string | null>(null);
@@ -204,6 +186,16 @@ export default function Home() {
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [videoModalId, setVideoModalId] = useState<string | null>(null);
   const [videoTab, setVideoTab] = useState<VideoCategory | "all">("opening");
+  const [upcomingInPersonCourses, setUpcomingInPersonCourses] = useState<InPersonCoursePublic[]>([]);
+  const [upcomingCoursesLoading, setUpcomingCoursesLoading] = useState(true);
+  // The placeholder only earns its place if the wait is long enough to notice.
+  // /api/in-person-courses is served by a serverless function that cold-starts:
+  // measured on production, the first call of the hour takes 2.6s and warm ones
+  // 0.3s. Showing two pulsing grey blocks for either was the same thing the
+  // page did, and after a jump to this section it reads as the page hanging and
+  // changing colour — then resolving to nothing, because there are usually no
+  // in-person courses at all.
+  const [placeholderDue, setPlaceholderDue] = useState(false);
 
   useEffect(() => {
     document.documentElement.dir = dir;
@@ -211,14 +203,19 @@ export default function Home() {
   }, [dir, lang]);
 
   useEffect(() => {
-    const total = t.hero.imageQuotes.length;
-    if (!total) return;
-    setHeroQuoteIdx(0);
-    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (prefersReducedMotion) return;
-    const timer = setInterval(() => setHeroQuoteIdx((i) => (i + 1) % total), 5000);
-    return () => clearInterval(timer);
-  }, [t.hero.imageQuotes.length, lang]);
+    let active = true;
+    const timer = window.setTimeout(() => { if (active) setPlaceholderDue(true); }, 500);
+    const base = (import.meta.env.BASE_URL || "/").replace(/\/$/, "").replace(/\/[^/]+$/, "");
+    fetch(`${base}/api/in-person-courses`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error("request_failed");
+        return response.json() as Promise<{ courses?: InPersonCoursePublic[] }>;
+      })
+      .then((data) => { if (active) setUpcomingInPersonCourses(data.courses ?? []); })
+      .catch(() => { if (active) setUpcomingInPersonCourses([]); })
+      .finally(() => { if (active) setUpcomingCoursesLoading(false); });
+    return () => { active = false; window.clearTimeout(timer); };
+  }, []);
 
   useEffect(() => {
     if (showZoomModal) {
@@ -250,13 +247,9 @@ export default function Home() {
     const scrollToHash = () => {
       const hash = window.location.hash.replace(/^#/, "");
       if (!hash) return;
-      // Wait one frame so target sections (which mount lazily) are present
-      setTimeout(() => {
-        const el = document.getElementById(hash);
-        if (el) {
-          window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 80, behavior: "smooth" });
-        }
-      }, 60);
+      // Waits for the section to mount and re-aims while images above it load,
+      // instead of one attempt 60ms in that usually landed at the top.
+      scrollToPageSectionWhenReady(hash);
     };
     scrollToHash();
     window.addEventListener("hashchange", scrollToHash);
@@ -264,11 +257,7 @@ export default function Home() {
   }, []);
 
   const scrollTo = (id: string) => {
-    setMobileMenuOpen(false);
-    const el = document.getElementById(id);
-    if (el) {
-      window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 80, behavior: "smooth" });
-    }
+    scrollToPageSection(id);
   };
 
   const getConsultAvailableDays = () => {
@@ -351,6 +340,15 @@ export default function Home() {
 
   const coreProgram = localizedPrograms.find((p) => p.id === "core")!;
   const branchPrograms = localizedPrograms.filter((p) => p.id !== "core");
+  const cmsEventsHeading = getSectionContent(cms, "events", lang, "heading", t.structure.upcomingEventsHeading);
+  const eventsHeading = [
+    "الفعاليات القادمة",
+    "الدورات الوجاهية القادمة",
+    "Upcoming Events",
+    "Upcoming In-Person Courses",
+  ].includes(cmsEventsHeading)
+    ? t.structure.upcomingEventsHeading
+    : cmsEventsHeading;
 
   const baseUrl = getBaseUrl();
 
@@ -363,6 +361,23 @@ export default function Home() {
     const labels = t.structure.prereqLabels as Record<string, string>;
     return labels[id] ?? "";
   };
+
+  // The trust strip used to spell its numbers out — "أكثر من ٨٠٠ متدرب" —
+  // beside an impact page that derives the same claims from PUBLISHED_FIGURES.
+  // They matched by luck, and the first edit in one place would have left the
+  // other contradicting it on the same visit, which is the bug that constant
+  // was created to end. The wording stays translatable; the number does not
+  // live here any more.
+  const withFigure = (template: string | undefined, key: string): string => {
+    if (!template) return "";
+    const figure = PUBLISHED_FIGURES.find((f) => f.key === key);
+    if (!figure) return template;
+    return template.replace("{n}", formatFigure(figure.value, lang));
+  };
+
+  // Watched by HeroQuoteTicker so the quote timer sleeps once the reader has
+  // scrolled the hero away.
+  const heroRef = useRef<HTMLElement>(null);
 
   const getEnrollPrice = (programId: string, mode: string): string | null => {
     const base = RECORDED_PRICES[programId as keyof typeof RECORDED_PRICES];
@@ -377,9 +392,14 @@ export default function Home() {
     <div className="min-h-screen bg-background text-foreground font-sans overflow-x-hidden relative" dir={dir}>
       <SiteHeader />
 
-      <main>
+      <main id="main-content" tabIndex={-1}>
         {/* ── HERO ── */}
-        <section className="relative pt-20 pb-10 md:pt-48 md:pb-32 overflow-hidden flex items-center md:min-h-[90vh]">
+        <HeroQuoteTicker
+          total={t.hero.imageQuotes.length}
+          resetKey={lang}
+          observedRef={heroRef}
+        >
+        <section ref={heroRef} className="relative pt-20 pb-10 md:pt-28 md:pb-16 lg:pt-48 lg:pb-32 overflow-hidden flex items-center lg:min-h-[90vh]">
           <div className="absolute top-[-10%] right-[-5%] w-[600px] h-[600px] rounded-full bg-secondary/60 blur-[100px] opacity-70 -z-10" />
           <div className="absolute bottom-[-10%] left-[-10%] w-[500px] h-[500px] rounded-full bg-primary/10 blur-[100px] opacity-70 -z-10" />
           <div className="w-full px-3 md:px-6 flex">
@@ -398,34 +418,18 @@ export default function Home() {
                   <div className="flex flex-col sm:flex-row gap-3 md:gap-4">
                     <Button size="lg" onClick={() => scrollTo("structure")} className="bg-primary hover:bg-primary/90 text-white rounded-full text-base md:text-lg h-12 md:h-14 px-6 md:px-8">{getSectionContent(cms, "hero", lang, "ctaSecondary", t.hero.ctaSecondary)}</Button>
                   </div>
-                  <div className="mt-8 lg:hidden bg-primary/5 border border-primary/10 p-4 rounded-2xl">
-                    <Quote className="text-primary w-4 h-4 mb-2 opacity-50" />
-                    <AnimatePresence mode="wait">
-                      <motion.div key={`m-${heroQuoteIdx}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.4 }}>
-                        <p className="font-serif text-sm leading-relaxed text-foreground/80">"{t.hero.imageQuotes[heroQuoteIdx]?.text}"</p>
-                        <p className="text-primary font-bold mt-2 text-xs">— {t.hero.imageQuotes[heroQuoteIdx]?.author}</p>
-                      </motion.div>
-                    </AnimatePresence>
-                  </div>
                 </motion.div>
               </div>
-              <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.8, delay: 0.2 }} className="relative hidden lg:block">
-                <div className="aspect-[5/4] rounded-[2rem] overflow-hidden relative shadow-2xl w-full mx-auto">
+              <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.8, delay: 0.2 }} className="relative mt-2 lg:mt-0">
+                <div className="aspect-video md:aspect-[16/7] md:max-h-[22rem] lg:aspect-[5/4] lg:max-h-none rounded-[1.5rem] lg:rounded-[2rem] overflow-hidden relative shadow-2xl w-full mx-auto">
                   <div className="absolute inset-0 bg-gradient-to-tr from-primary/80 to-accent/60 mix-blend-multiply z-10" />
                   <img src={imgTedx} alt={t.hero.h1a} className="w-full h-full object-cover" loading="eager" fetchPriority="high" decoding="async" />
-                  <div className="absolute bottom-6 left-6 right-6 z-20">
+                  <div className="absolute inset-x-3 bottom-3 z-20 rounded-xl bg-white/90 px-3 py-2.5 shadow-lg backdrop-blur-md lg:hidden">
+                    <HeroQuote quotes={t.hero.imageQuotes} variant="mobile" />
+                  </div>
+                  <div className="absolute bottom-6 left-6 right-6 z-20 hidden lg:block">
                     <div className="bg-white/95 backdrop-blur-md rounded-2xl p-5 shadow-2xl border border-white/40">
-                      <AnimatePresence mode="wait">
-                        <motion.div key={heroQuoteIdx} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.5 }}>
-                          <div className="flex gap-3">
-                            <div className="text-primary/20 text-4xl font-serif self-start">✦</div>
-                            <div className="flex-1">
-                              <p className="text-foreground/90 text-sm font-medium leading-relaxed italic">"{t.hero.imageQuotes[heroQuoteIdx]?.text}"</p>
-                              <p className="text-primary font-bold mt-3 text-xs tracking-wide">— {t.hero.imageQuotes[heroQuoteIdx]?.author}</p>
-                            </div>
-                          </div>
-                        </motion.div>
-                      </AnimatePresence>
+                      <HeroQuote quotes={t.hero.imageQuotes} variant="desktop" />
                     </div>
                   </div>
                 </div>
@@ -433,6 +437,7 @@ export default function Home() {
             </div>
           </div>
         </section>
+        </HeroQuoteTicker>
 
         {/* ── TRUST STRIP — early social proof immediately under hero ── */}
         <section
@@ -444,12 +449,12 @@ export default function Home() {
             <div className="flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-base md:text-lg text-muted-foreground">
               <span className="inline-flex items-center gap-2 font-bold text-foreground/90">
                 <Users className="w-5 h-5 md:w-6 md:h-6 text-primary" aria-hidden />
-                {(t.hero as any).trustStrip?.trainees}
+                {withFigure((t.hero as any).trustStrip?.trainees, "trainees")}
               </span>
               <span className="hidden sm:inline opacity-30">·</span>
               <span className="inline-flex items-center gap-2 font-bold text-foreground/90">
                 <Globe className="w-5 h-5 md:w-6 md:h-6 text-primary" aria-hidden />
-                {(t.hero as any).trustStrip?.countries}
+                {withFigure((t.hero as any).trustStrip?.countries, "countries")}
               </span>
               <span className="hidden sm:inline opacity-30">·</span>
               <span className="inline-flex items-center gap-2 font-bold text-foreground/90">
@@ -471,7 +476,7 @@ export default function Home() {
           <div className="container mx-auto px-6">
             <div className="max-w-5xl mx-auto grid md:grid-cols-2 gap-10 items-center">
               <motion.div initial={{ opacity: 0, x: -30 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }}>
-                <div className="aspect-[3/4] rounded-3xl overflow-hidden shadow-xl relative">
+                <div className="aspect-[16/7] md:aspect-[3/4] rounded-3xl overflow-hidden shadow-xl relative">
                   <img src={imgHeroCollage} alt={t.trainerBio.name} className="w-full h-full object-cover object-[8%_15%]" loading="lazy" decoding="async" />
                   <div className="absolute inset-0 bg-gradient-to-t from-foreground/50 via-transparent to-transparent" />
                 </div>
@@ -490,20 +495,23 @@ export default function Home() {
                   return (
                     <div className="relative">
                       <AnimatePresence mode="wait">
-                        <motion.div key={bioPageIdx} initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.35 }} className="min-h-[120px]">
-                          <p className="text-base text-muted-foreground leading-relaxed">{bioPages[bioPageIdx]}</p>
+                        <motion.div key={bioPageIdx} initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.35 }} className="min-h-0 md:min-h-[120px]">
+                          <p className={`text-base text-muted-foreground leading-relaxed ${showBioMobile ? "" : "max-md:line-clamp-3"}`}>{bioPages[bioPageIdx]}</p>
                         </motion.div>
                       </AnimatePresence>
-                      <div className="flex items-center gap-3 mt-5">
-                        <button onClick={() => setBioPageIdx((p) => Math.max(0, p - 1))} disabled={bioPageIdx === 0} className="w-8 h-8 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:bg-primary/10 hover:text-primary disabled:opacity-30 transition-all">
+                      <button type="button" onClick={() => setShowBioMobile((shown) => !shown)} className="mt-2 min-h-11 text-sm font-bold text-primary underline underline-offset-4 md:hidden">
+                        {showBioMobile ? (lang === "ar" ? "عرض أقل" : "Show less") : (lang === "ar" ? "اقرأ السيرة" : "Read biography")}
+                      </button>
+                      <div className={`${showBioMobile ? "flex" : "hidden"} items-center gap-3 mt-3 md:flex md:mt-5`}>
+                        <button aria-label={lang === "ar" ? "الصفحة السابقة من السيرة" : "Previous biography page"} onClick={() => setBioPageIdx((p) => Math.max(0, p - 1))} disabled={bioPageIdx === 0} className="w-8 h-8 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:bg-primary/10 hover:text-primary disabled:opacity-30 transition-all">
                           <ChevronRight className={`w-4 h-4 ${lang === "ar" ? "" : "rotate-180"}`} />
                         </button>
                         <div className="flex gap-2">
                           {bioPages.map((_, i) => (
-                            <button key={i} onClick={() => setBioPageIdx(i)} className={`w-2.5 h-2.5 rounded-full transition-all ${i === bioPageIdx ? "bg-primary scale-125" : "bg-border hover:bg-primary/40"}`} />
+                            <button key={i} aria-label={`${lang === "ar" ? "عرض صفحة السيرة" : "Show biography page"} ${i + 1}`} aria-current={i === bioPageIdx ? "step" : undefined} onClick={() => setBioPageIdx(i)} className={`w-2.5 h-2.5 rounded-full transition-all ${i === bioPageIdx ? "bg-primary scale-125" : "bg-border hover:bg-primary/40"}`} />
                           ))}
                         </div>
-                        <button onClick={() => setBioPageIdx((p) => Math.min(bioPages.length - 1, p + 1))} disabled={bioPageIdx === bioPages.length - 1} className="w-8 h-8 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:bg-primary/10 hover:text-primary disabled:opacity-30 transition-all">
+                        <button aria-label={lang === "ar" ? "الصفحة التالية من السيرة" : "Next biography page"} onClick={() => setBioPageIdx((p) => Math.min(bioPages.length - 1, p + 1))} disabled={bioPageIdx === bioPages.length - 1} className="w-8 h-8 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:bg-primary/10 hover:text-primary disabled:opacity-30 transition-all">
                           <ChevronLeft className={`w-4 h-4 ${lang === "ar" ? "" : "rotate-180"}`} />
                         </button>
                         <span className="text-xs text-muted-foreground ms-auto">{bioPageIdx + 1}/{bioPages.length}</span>
@@ -512,11 +520,11 @@ export default function Home() {
                   );
                 })()}
                 <div className="flex items-center gap-4 mt-4">
-                  <a href="https://www.linkedin.com/in/suhaiblafi/" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-primary hover:text-primary/80 font-medium transition-colors">
+                  <a href="https://www.linkedin.com/in/suhaiblafi/" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 text-primary hover:text-primary/80 font-medium transition-colors">
                     <Linkedin className="w-5 h-5" />
                     LinkedIn
                   </a>
-                  <a href="https://www.instagram.com/suhaiblafi/" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-primary hover:text-primary/80 font-medium transition-colors">
+                  <a href="https://www.instagram.com/suhaiblafi/" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 text-primary hover:text-primary/80 font-medium transition-colors">
                     <Instagram className="w-5 h-5" />
                     Instagram
                   </a>
@@ -527,31 +535,9 @@ export default function Home() {
         </section>
         )}
 
-        {/* ── AUTHOR'S MESSAGE ── */}
-        <section className="py-14 md:py-24 bg-primary text-primary-foreground relative overflow-hidden">
-          <div className="absolute inset-0 opacity-[0.04]" style={{ backgroundImage: "radial-gradient(#fff 1px, transparent 1px)", backgroundSize: "28px 28px" }} />
-          <div className="container mx-auto px-6 max-w-4xl relative z-10">
-            <motion.div initial={{ opacity: 0, y: 30 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} className="text-center">
-              <div className="text-5xl mb-6 opacity-30">✦</div>
-              <h2 className="font-serif text-3xl md:text-4xl font-bold mb-10 opacity-90">{t.author.sectionTitle}</h2>
-            </motion.div>
-            <div className="grid md:grid-cols-3 gap-8">
-              {t.author.cards.map((msg, i) => (
-                <motion.div key={i} initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.15 }} className="bg-primary-foreground/10 backdrop-blur-sm p-7 rounded-3xl border border-primary-foreground/20">
-                  <div className="w-10 h-10 rounded-full bg-primary-foreground/10 flex items-center justify-center mb-4">
-                    {i === 0 ? <GraduationCap className="w-6 h-6" /> : i === 1 ? <Mic2 className="w-6 h-6" /> : <Sparkles className="w-6 h-6" />}
-                  </div>
-                  <div className="text-xs font-bold uppercase tracking-widest opacity-60 mb-3">{msg.to}</div>
-                  <p className="font-serif text-base leading-relaxed opacity-90">{msg.text}</p>
-                </motion.div>
-              ))}
-            </div>
-          </div>
-        </section>
-
         {/* ── WHY BIKLIMA ── */}
         {(cms["why-bikalima"]?.visible ?? true) && (
-        <section className="py-14 bg-secondary/30">
+        <section className="py-12 md:py-14 bg-secondary/30">
           <div className="container mx-auto px-6">
             <div className="text-center mb-10">
               <motion.h2
@@ -565,7 +551,7 @@ export default function Home() {
               </motion.h2>
               <p className="text-muted-foreground text-base max-w-xl mx-auto">{getSectionContent(cms, "why-bikalima", lang, "subheading", (t.why as any).sub)}</p>
             </div>
-            <div className="grid md:grid-cols-3 gap-5">
+            <div className="-mx-6 flex snap-x snap-mandatory gap-4 overflow-x-auto px-6 pb-3 md:mx-0 md:grid md:grid-cols-3 md:gap-5 md:overflow-visible md:px-0 md:pb-0">
               {(() => {
                 const fallback = (t.why as any).items as Array<{ title: string; desc: string }>;
                 const items = [0, 1, 2].map((i) => ({
@@ -579,7 +565,7 @@ export default function Home() {
                   whileInView={{ opacity: 1, y: 0 }}
                   viewport={{ once: true }}
                   transition={{ delay: i * 0.12, duration: 0.5 }}
-                  className="bg-background rounded-2xl p-6 border border-border hover:border-primary/40 hover:shadow-md transition-all duration-300 group"
+                  className="min-w-[82vw] snap-center bg-background rounded-2xl p-5 md:min-w-0 md:p-6 border border-border hover:border-primary/40 hover:shadow-md transition-all duration-300 group"
                 >
                   <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center mb-4 group-hover:bg-primary/20 transition-colors">
                     <div className="w-3 h-3 rounded-full bg-primary" />
@@ -597,13 +583,10 @@ export default function Home() {
         {/* ── STATS ── */}
         <StatsSection />
 
-        {/* ── 60-SECOND SPEECH EVALUATION ── */}
-        <SpeechEvaluationForm lang={lang} />
-
         {/* ── BRANCHING DIAGRAM ── */}
-        <section id="structure" className="py-14 md:py-24 bg-background relative overflow-hidden">
+        <section id="structure" className="py-12 md:py-24 bg-background relative overflow-hidden">
           <div className="container mx-auto px-6">
-            <div className="text-center mb-16">
+            <div className="text-center mb-9 md:mb-16">
               <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }}>
                 <h2 className="font-serif text-4xl md:text-5xl font-bold mb-6">{getSectionContent(cms, "programs", lang, "heading", t.structure.heading)}</h2>
                 <p className="text-xl text-muted-foreground max-w-2xl mx-auto">{getSectionContent(cms, "programs", lang, "subheading", t.structure.sub)}</p>
@@ -614,7 +597,12 @@ export default function Home() {
                 <div className="rounded-3xl overflow-hidden shadow-2xl border-2 border-primary group cursor-pointer" onClick={() => { trackProgramDetailsClick("core", "structure_core_card"); navigate(`/programs/${PROGRAM_PAGE_SLUGS.core}`); }}>
                   <div className="relative">
                     <div className="aspect-[21/8] relative">
-                      <img src={coreProgram.image} alt={coreProgram.shortTitle} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" loading="lazy" decoding="async" />
+                      <ResponsiveImage
+                        sources={coreProgram.imageSources}
+                        alt={coreProgram.shortTitle}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        sizes="(min-width: 1024px) 640px, 100vw"
+                      />
                       <div className="absolute inset-0 bg-gradient-to-t from-primary/90 via-primary/40 to-transparent" />
                     </div>
                     <div className="absolute bottom-0 left-0 right-0 p-6 text-white">
@@ -628,17 +616,20 @@ export default function Home() {
                         <span>·</span>
                         <span>{coreProgram.sessions} {t.structure.sessionsUnit}</span>
                         <span>·</span>
-                        <span className="font-bold text-white">{formatPrice(RECORDED_PRICES.core)} <span className="font-normal text-white/60 text-xs">{t.structure.priceUnit}</span></span>
+                        <span className="font-bold text-white">{formatPrice(RECORDED_PRICES.core)}</span>
+                      </div>
+                      <div className="mt-2 inline-flex items-center rounded-full bg-black/25 px-3 py-1 text-xs text-white/90 backdrop-blur-sm">
+                        {t.structure.deliveryOptions}
                       </div>
                     </div>
                   </div>
                   <div className="bg-card px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                     <p className="text-sm text-muted-foreground leading-relaxed line-clamp-1 flex-1 min-w-[200px]">{coreProgram.hook}</p>
                     <div className="flex flex-wrap gap-2 shrink-0">
-                      <Button variant="outline" size="sm" className="rounded-full" onClick={(e) => { e.stopPropagation(); trackProgramDetailsClick("core", "structure_core_button"); navigate(`/programs/${PROGRAM_PAGE_SLUGS.core}`); }} data-testid="link-program-page-core">
+                      <Button variant="outline" size="sm" className="rounded-full" aria-label={`${t.structure.viewDetails}: ${coreProgram.shortTitle}`} onClick={(e) => { e.stopPropagation(); trackProgramDetailsClick("core", "structure_core_button"); navigate(`/programs/${PROGRAM_PAGE_SLUGS.core}`); }} data-testid="link-program-page-core">
                         {t.structure.viewDetails}
                       </Button>
-                      <Button size="sm" className="rounded-full bg-primary text-primary-foreground hover:bg-primary/90" onClick={(e) => { e.stopPropagation(); navigate(`/checkout?slug=${PROGRAM_SLUGS.core}`); }}>
+                      <Button size="sm" className="rounded-full bg-primary text-primary-foreground hover:bg-primary/90" aria-label={`${t.structure.enrollNow}: ${coreProgram.shortTitle}`} onClick={(e) => { e.stopPropagation(); navigate(`/checkout?slug=${PROGRAM_SLUGS.core}`); }}>
                         {t.structure.enrollNow}
                       </Button>
                     </div>
@@ -651,16 +642,21 @@ export default function Home() {
               </div>
               <div className="w-full relative">
                 <div className="hidden md:block absolute top-0 left-[16.66%] right-[16.66%] h-px bg-border" />
-                <div className="grid md:grid-cols-3 gap-6">
+                <div className="-mx-6 flex snap-x snap-mandatory gap-4 overflow-x-auto px-6 pb-3 md:mx-0 md:grid md:grid-cols-3 md:gap-6 md:overflow-visible md:px-0 md:pb-0">
                   {branchPrograms.map((program, i) => (
-                    <motion.div key={program.id} initial={{ opacity: 0, y: 30 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.15 }} className="flex flex-col items-center">
+                    <motion.div key={program.id} initial={{ opacity: 0, y: 30 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.15 }} className="flex min-w-[84vw] snap-center flex-col items-center sm:min-w-[68vw] md:min-w-0">
                       <div className="hidden md:flex flex-col items-center mb-4">
                         <div className="w-px h-8 bg-border" />
                         <ArrowDown className="w-4 h-4 text-muted-foreground" />
                       </div>
                       <Card className={`w-full flex flex-col overflow-hidden border-2 ${program.borderColor} shadow-md hover:shadow-xl transition-all duration-300 group hover:-translate-y-1 cursor-pointer`} onClick={() => { trackProgramDetailsClick(program.id, "structure_branch_card"); navigate(`/programs/${PROGRAM_PAGE_SLUGS[program.id]}`); }}>
-                        <div className="aspect-[4/3.2] relative overflow-hidden">
-                          <img src={program.image} alt={program.shortTitle} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" loading="lazy" decoding="async" />
+                        <div className="aspect-video md:aspect-[4/3.2] relative overflow-hidden">
+                          <ResponsiveImage
+                            sources={program.imageSources}
+                            alt={program.shortTitle}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            sizes="(min-width: 1024px) 360px, (min-width: 768px) 45vw, 100vw"
+                          />
                           <div className="absolute inset-0 bg-gradient-to-t from-foreground/75 via-transparent to-transparent" />
                           <div className="absolute bottom-4 right-4 left-4">
                             <div className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold mb-2 ${program.tagColor}`}>{program.role}</div>
@@ -676,19 +672,24 @@ export default function Home() {
                               <span>·</span>
                               {program.id === "children"
                                 ? <span className="font-bold text-white/80">{lang === "ar" ? "للمدارس فقط" : "Schools only"}</span>
-                                : <span className="font-bold text-white">{formatPrice(RECORDED_PRICES[program.id as keyof typeof RECORDED_PRICES])} <span className="font-normal text-white/60 text-[10px]">{t.structure.priceUnit}</span></span>
+                                : <span className="font-bold text-white">{formatPrice(RECORDED_PRICES[program.id as keyof typeof RECORDED_PRICES])}</span>
                               }
                             </div>
+                            {program.id !== "children" && (
+                              <div className="mt-2 inline-flex items-center rounded-full bg-black/30 px-2.5 py-1 text-[10px] text-white/90 backdrop-blur-sm">
+                                {t.structure.deliveryOptions}
+                              </div>
+                            )}
                           </div>
                         </div>
-                        <CardContent className="p-5 flex flex-col flex-1">
-                          <p className="text-sm text-muted-foreground leading-relaxed mb-3 line-clamp-2 flex-1">{program.hook}</p>
+                        <CardContent className="p-4 md:p-5 flex flex-col flex-1">
+                          <p className="hidden text-sm text-muted-foreground leading-relaxed mb-3 line-clamp-2 flex-1 md:block">{program.hook}</p>
                           <div className="flex gap-2 mb-2">
-                            <Button variant="outline" size="sm" className="flex-1 rounded-full text-primary border-primary/30 hover:bg-primary hover:text-white" onClick={(e) => { e.stopPropagation(); trackProgramDetailsClick(program.id, "structure_branch_button"); navigate(`/programs/${PROGRAM_PAGE_SLUGS[program.id]}`); }} data-testid={`link-program-page-${program.id}`}>
+                            <Button variant="outline" size="sm" className="flex-1 rounded-full text-primary border-primary/30 hover:bg-primary hover:text-white" aria-label={`${t.structure.viewDetails}: ${program.shortTitle}`} onClick={(e) => { e.stopPropagation(); trackProgramDetailsClick(program.id, "structure_branch_button"); navigate(`/programs/${PROGRAM_PAGE_SLUGS[program.id]}`); }} data-testid={`link-program-page-${program.id}`}>
                               {t.structure.viewDetails}
                             </Button>
                             {program.id !== "children" && (
-                              <Button size="sm" className="flex-1 rounded-full bg-primary text-primary-foreground hover:bg-primary/90" onClick={(e) => { e.stopPropagation(); navigate(`/checkout?slug=${PROGRAM_SLUGS[program.id]}`); }}>
+                              <Button size="sm" className="flex-1 rounded-full bg-primary text-primary-foreground hover:bg-primary/90" aria-label={`${t.structure.enrollNow}: ${program.shortTitle}`} onClick={(e) => { e.stopPropagation(); navigate(`/checkout?slug=${PROGRAM_SLUGS[program.id]}`); }}>
                                 {t.structure.enrollNow}
                               </Button>
                             )}
@@ -710,8 +711,42 @@ export default function Home() {
         </section>
 
 
-        {/* ── PROGRAM QUIZ ── */}
-        <ProgramQuiz lang={lang} />
+        {/* Both of these belong after the programmes, not before or buried
+            inside the events strip: a visitor who has just read the four
+            programmes is exactly the one who needs help choosing, and only
+            then is a free evaluation an inviting next step. */}
+        <section className="pb-2 bg-background">
+          <div className="container mx-auto px-6">
+        {/* ── FREE CONSULTATION BOOKING ── */}
+        {consultationEnabled && (
+        <div className="mt-7 max-w-2xl mx-auto">
+          <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.5 }}>
+            <div className="relative bg-gradient-to-br from-primary/5 via-background to-accent/5 border border-primary/20 rounded-2xl p-6 overflow-hidden">
+              <div className="relative z-10 flex flex-col items-center gap-3 text-center">
+                <div className="w-11 h-11 shrink-0 rounded-2xl bg-primary/10 flex items-center justify-center">
+                  <Calendar className="w-6 h-6 text-primary" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-serif text-lg font-bold">{t.structure.startHelpHeading}</h3>
+                  <p className="mt-1 text-xs text-muted-foreground">{t.structure.startHelpSub}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate("/consultation")}
+                  className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-primary px-5 py-2 text-sm font-bold text-primary-foreground transition-colors hover:bg-primary/90"
+                >
+                  {t.structure.startHelpContact}
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        </div>
+        )}
+          </div>
+        </section>
+
+        {/* ── 60-SECOND SPEECH EVALUATION ── */}
+        <SpeechEvaluationForm lang={lang} />
 
         {/* ── BEFORE / AFTER ── */}
         <BeforeAfterSection />
@@ -725,62 +760,58 @@ export default function Home() {
           <div className="container mx-auto px-6">
             <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} className="text-center max-w-3xl mx-auto mb-6">
               <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-primary/10 text-primary font-medium mb-4 text-sm">
-                <Calendar className="w-4 h-4" />{getSectionContent(cms, "events", lang, "heading", t.structure.upcomingEventsHeading)}
+                <Calendar className="w-4 h-4" />{eventsHeading}
               </div>
               <p className="text-muted-foreground">{getSectionContent(cms, "events", lang, "subheading", t.structure.upcomingEventsSub)}</p>
             </motion.div>
 
-            {upcomingEvents.length > 0 ? (
+            {upcomingCoursesLoading ? (
+              placeholderDue ? (
+                <div className="grid sm:grid-cols-2 gap-5 max-w-3xl mx-auto" aria-busy="true" aria-label={lang === "ar" ? "جارٍ تحميل الدورات الوجاهية" : "Loading in-person courses"}>
+                  {[0, 1].map((item) => <div key={item} className="h-64 rounded-2xl bg-muted/60 animate-pulse" />)}
+                </div>
+              ) : null
+            ) : upcomingInPersonCourses.length > 0 ? (
               <div className="grid sm:grid-cols-2 gap-5 max-w-3xl mx-auto">
-                {upcomingEvents.map((ev) => {
-                  const prog = programs.find(p => p.id === ev.programId);
-                  const lp = prog ? getLocalizedProgram(prog, lang) : null;
-                  const isOnline = ev.type === "online";
-                  const l = lang as "ar" | "en";
+                {upcomingInPersonCourses.map((ev) => {
+                  const title = lang === "ar" ? ev.titleAr : ev.titleEn;
+                  const organization = lang === "ar" ? ev.organizationAr : ev.organizationEn;
+                  const trainer = lang === "ar" ? ev.trainerAr : ev.trainerEn;
+                  const location = lang === "ar" ? ev.locationAr : ev.locationEn;
+                  const startsAt = new Date(ev.startsAt).toLocaleString(lang === "ar" ? "ar-JO" : "en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: ev.timezone });
+                  const endsAt = new Date(ev.endsAt).toLocaleString(lang === "ar" ? "ar-JO" : "en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: ev.timezone });
                   return (
-                    <Card key={ev.id} className={`border-2 hover:shadow-lg transition-all duration-300 overflow-hidden ${isOnline ? "border-blue-200 hover:border-blue-400" : "border-primary/20 hover:border-primary/40"}`}>
+                    <Card key={ev.id} className="border-2 border-primary/20 hover:border-primary/40 hover:shadow-lg transition-all duration-300 overflow-hidden">
                       <CardContent className="p-5 flex flex-col gap-3">
                         <div className="flex items-center justify-between gap-2">
-                          {lp && <span className="text-xs font-bold text-primary uppercase tracking-wide">{lp.shortTitle}</span>}
-                          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold ${isOnline ? "bg-blue-50 text-blue-700 border border-blue-200" : "bg-amber-50 text-amber-700 border border-amber-200"}`}>
-                            {isOnline ? <Wifi className="w-3 h-3" /> : <MapPin className="w-3 h-3" />}
-                            {isOnline ? (lang === "ar" ? "أونلاين" : "Online") : (lang === "ar" ? "وجاهي" : "In-person")}
+                          <span className="text-sm font-bold text-primary">{title}</span>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                            <MapPin className="w-3 h-3" />
+                            {lang === "ar" ? "وجاهي" : "In-person"}
                           </span>
                         </div>
-                        <div className="text-sm font-bold text-foreground">{ev.organization[l] || ev.organization.ar}</div>
+                        {organization && <div className="text-sm font-bold text-foreground">{organization}</div>}
                         <div className="space-y-1.5 text-sm text-muted-foreground">
-                          <div className="flex items-center gap-2">
+                          {trainer && <div className="flex items-center gap-2">
                             <UserCheck className="w-3.5 h-3.5 text-primary shrink-0" />
-                            <span>{ev.trainer[l] || ev.trainer.ar}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Clock className="w-3.5 h-3.5 text-primary shrink-0" />
-                            <span>{ev.days[l] || ev.days.ar} · {ev.timeSlot[l] || ev.timeSlot.ar}</span>
-                          </div>
-                          <div className="flex items-center gap-2" dir="ltr">
+                            <span>{trainer}</span>
+                          </div>}
+                          <div className="flex items-start gap-2">
                             <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
-                            <span className="font-semibold text-foreground">{ev.startDate} → {ev.endDate}</span>
+                            <span className="font-semibold text-foreground">{startsAt}<br />{endsAt}</span>
                           </div>
                           <div className="flex items-center gap-2">
                             <MapPin className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                            <span>{ev.location[l] || ev.location.ar}</span>
+                            <span>{location}</span>
                           </div>
                         </div>
-                        {ev.spotsLeft && ev.spotsLeft <= 15 && (
+                        {ev.spotsLeft <= 15 && (
                           <span className="inline-flex items-center gap-1 text-xs text-orange-600 font-bold">
                             <span className="w-1.5 h-1.5 rounded-full bg-orange-500 animate-pulse" />
-                            {ev.spotsLeft} {t.structure.spotsLeft}
+                            {ev.spotsLeft > 0 ? `${ev.spotsLeft} ${t.structure.spotsLeft}` : (lang === "ar" ? "قائمة الانتظار متاحة" : "Waitlist available")}
                           </span>
                         )}
-                        <ExternalLinkDialog href={ev.registrationLink}>
-                          <Button
-                            size="sm"
-                            className="mt-1 w-full bg-primary hover:bg-primary/90 text-white rounded-full"
-                            data-testid={`event-register-${ev.id}`}
-                          >
-                            {lang === "ar" ? "سجّل عبر الموقع الرسمي" : "Register at Official Site"} ↗
-                          </Button>
-                        </ExternalLinkDialog>
+                        <UpcomingCourseRegistration course={ev} lang={lang} />
                       </CardContent>
                     </Card>
                   );
@@ -788,61 +819,12 @@ export default function Home() {
               </div>
             ) : (
               <div className="max-w-lg mx-auto relative">
-                <MiniCalendar lang={lang} />
-                <div className="absolute inset-0 bg-background/60 backdrop-blur-[2px] rounded-2xl flex items-center justify-center">
-                  <div className="text-center px-6">
-                    <Calendar className="w-8 h-8 text-primary/40 mx-auto mb-3" />
-                    <p className="text-sm font-semibold text-foreground/70">{t.structure.noUpcomingEvents}</p>
-                  </div>
+                <div className="rounded-2xl border border-dashed border-primary/30 bg-card px-6 py-7 text-center">
+                  <Calendar className="w-8 h-8 text-primary/50 mx-auto mb-3" />
+                  <p className="text-sm font-semibold text-foreground/70">{t.structure.noUpcomingEvents}</p>
+                  <p className="mt-2 text-xs text-muted-foreground">{lang === "ar" ? "ستظهر هنا المواعيد والمقاعد المتاحة فور نشرها." : "Dates and available seats will appear here as soon as they are published."}</p>
                 </div>
               </div>
-            )}
-            {/* ── FREE CONSULTATION BOOKING ── */}
-            {consultationEnabled && (
-            <div className="mt-12 max-w-2xl mx-auto">
-              <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.5 }}>
-                <div className="relative bg-gradient-to-br from-primary/5 via-background to-accent/5 border-2 border-primary/20 rounded-3xl p-6 overflow-hidden">
-                  <div className="absolute top-0 end-0 w-32 h-32 bg-primary/5 rounded-full -mr-12 -mt-12" />
-                  <div className="relative z-10 flex flex-col items-center text-center gap-5">
-                    <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center">
-                      <Calendar className="w-6 h-6 text-primary" />
-                    </div>
-                    <div>
-                      <h3 className="font-serif text-xl md:text-2xl font-bold mb-2">{t.structure.startHelpHeading}</h3>
-                      <p className="text-sm text-muted-foreground leading-relaxed max-w-md mx-auto mb-3">
-                        {t.structure.startHelpSub}
-                      </p>
-                      <p className="text-sm text-foreground/80 leading-relaxed max-w-md mx-auto">
-                        {lang === "ar"
-                          ? "احجز جلسة استشارية مجانية فردية مع صهيب الخوالدة مدّتها ٢٠ دقيقة — اختر الموعد المناسب وسيصلك تأكيد فوري برابط Zoom ودعوة التقويم."
-                          : "Book a free 20-minute one-on-one consultation with Suhaib. Pick your slot and you'll instantly receive a Zoom link and calendar invite."}
-                      </p>
-                    </div>
-                    <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full max-w-md">
-                      <a
-                        href="https://scheduler.zoom.us/suhaib-ahmad-x9pyfc"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center gap-2 bg-[#2D8CFF] hover:bg-[#1a7de8] text-white font-bold px-6 py-3.5 rounded-full text-base transition-colors shadow-lg shadow-blue-500/20 w-full sm:flex-1"
-                      >
-                        <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h10.667A2.667 2.667 0 0 1 17.333 6.667v6.666A2.667 2.667 0 0 1 14.667 16H4a2.667 2.667 0 0 1-2.667-2.667V6.667A2.667 2.667 0 0 1 4 4zm15.333 2.72 2.774-1.664A.667.667 0 0 1 23.333 5.627v12.746a.667.667 0 0 1-1.226.37l-2.774-1.663V6.72z"/></svg>
-                        {lang === "ar" ? "احجز موعدك الآن" : "Book Your Slot Now"}
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => navigate("/consultation")}
-                        className="inline-flex items-center justify-center gap-2 border-2 border-primary/30 text-primary hover:bg-primary/5 font-bold px-6 py-3 rounded-full text-base transition-colors w-full sm:flex-1"
-                      >
-                        {t.structure.startHelpContact}
-                      </button>
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">
-                      {lang === "ar" ? "ستصلك دعوة Zoom ودعوة التقويم تلقائياً فور الحجز" : "Zoom invite & calendar confirmation sent automatically on booking"}
-                    </p>
-                  </div>
-                </div>
-              </motion.div>
-            </div>
             )}
           </div>
         </section>
@@ -868,8 +850,8 @@ export default function Home() {
               {(["cohorts", "speeches"] as const).map((tab) => (
                 <button
                   key={tab}
-                  onClick={() => setGalleryTab(tab)}
-                  className={`px-5 py-2 rounded-full text-sm font-medium transition-all duration-200 ${
+                onClick={() => setGalleryTab(tab)}
+                  className={`min-h-11 px-5 py-2 rounded-full text-sm font-medium transition-all duration-200 ${
                     galleryTab === tab
                       ? "bg-primary text-primary-foreground shadow-sm"
                       : "bg-secondary text-muted-foreground hover:bg-primary/10 hover:text-primary"
@@ -881,22 +863,30 @@ export default function Home() {
                 </button>
               ))}
             </div>
-            <div className="columns-2 md:columns-3 gap-3 md:gap-4">
-              {(galleryTab === "cohorts" ? galleryPhotos : speechPhotos).map((photo, i) => (
-                <motion.div
+            <div className="-mx-6 flex snap-x snap-mandatory gap-3 overflow-x-auto px-6 pb-3 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:pb-0 md:grid-cols-3 md:gap-4">
+              {(galleryTab === "cohorts" ? galleryPhotos : speechPhotos).slice(0, 6).map((photo, i) => (
+                <motion.button
                   key={i}
+                  type="button"
                   initial={{ opacity: 0, y: 20 }}
                   whileInView={{ opacity: 1, y: 0 }}
                   viewport={{ once: true }}
                   transition={{ delay: (i % 3) * 0.05, duration: 0.4 }}
-                  className="break-inside-avoid mb-3 md:mb-4 relative group cursor-pointer overflow-hidden rounded-xl"
+                  className="relative block w-full min-w-[72vw] snap-center group cursor-pointer overflow-hidden rounded-xl text-start sm:min-w-0"
+                  aria-label={photoOpenLabel(
+                    photo,
+                    (galleryTab === "speeches" ? galleryPhotos.length : 0) + i,
+                    allPhotos.length,
+                    lang,
+                  )}
                   onClick={() => {
                     const offset = galleryTab === "speeches" ? galleryPhotos.length : 0;
                     setLightboxIndex(offset + i);
                     setLightboxOpen(true);
                   }}
                 >
-                  <img src={photo.src} alt={photo.country[lang as keyof typeof photo.country] || photo.country.en} className="w-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
+                  {/* The button carries the name, so the image must not repeat it. */}
+                  <img src={photo.src} alt="" className="aspect-[4/3] w-full object-cover transition-transform duration-500 group-hover:scale-105 sm:aspect-auto" loading="lazy" />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
                   <div className="absolute top-2 end-2 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
                     <div className="w-7 h-7 rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center border border-white/30">
@@ -911,8 +901,13 @@ export default function Home() {
                       </span>
                     </div>
                   )}
-                </motion.div>
+                </motion.button>
               ))}
+            </div>
+            <div className="mt-7 flex justify-center">
+              <Button variant="outline" className="rounded-full px-6" onClick={() => navigate("/gallery")}>
+                {lang === "ar" ? "استكشف المعرض الكامل" : "Explore the full gallery"}
+              </Button>
             </div>
           </div>
         </section>
@@ -920,9 +915,9 @@ export default function Home() {
 
         {/* ── VIDEOS ── */}
         {(cms["field-videos"]?.visible ?? true) && (
-        <section id="videos" className="py-14 md:py-24 bg-background">
+        <section id="videos" className="py-12 md:py-24 bg-background">
           <div className="container mx-auto px-6">
-            <div className="text-center mb-10">
+            <div className="text-center mb-7 md:mb-10">
               <motion.div initial={{ opacity: 0, y: 16 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.6 }}>
                 <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-accent/10 text-accent text-sm font-medium mb-5">
                   <PlayCircle className="w-4 h-4" />
@@ -952,9 +947,10 @@ export default function Home() {
                 );
               })}
             </div>
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="-mx-6 flex snap-x snap-mandatory gap-4 overflow-x-auto px-6 pb-3 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-3 lg:gap-6">
               {videoLibrary
                 .filter((v) => videoTab === "all" || v.category === videoTab)
+                .slice(0, 3)
                 .map((video, i) => {
                   const title = video.title[lang as keyof typeof video.title] || video.title.en;
                   const speaker = video.speaker[lang as keyof typeof video.speaker] || video.speaker.en;
@@ -969,15 +965,26 @@ export default function Home() {
                       whileInView={{ opacity: 1, y: 0 }}
                       viewport={{ once: true }}
                       transition={{ delay: (i % 3) * 0.08, duration: 0.45 }}
-                      className={`bg-card border rounded-2xl overflow-hidden hover:shadow-lg transition-all duration-300 cursor-pointer group ${isSuhaib ? "border-primary/40 ring-1 ring-primary/20 hover:ring-primary/40" : "border-border hover:border-primary/20"}`}
+                      className={`min-w-[84vw] snap-center bg-card border rounded-2xl overflow-hidden hover:shadow-lg transition-all duration-300 cursor-pointer group sm:min-w-0 ${isSuhaib ? "border-primary/40 ring-1 ring-primary/20 hover:ring-primary/40" : "border-border hover:border-primary/20"}`}
                       onClick={() => setVideoModalId(video.youtubeId)}
                     >
                       <div className="relative aspect-video overflow-hidden">
                         <img src={thumbUrl} alt={title} className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
+                        {/* The play affordance is the real control, not the card.
+                            The card keeps its onClick for pointers, but wrapping
+                            the whole card in a button would pull the <h3> below
+                            out of the heading outline — a loss for anyone who
+                            navigates by headings. This way the heading stays a
+                            heading and there is still a labelled tab stop. */}
                         <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/10 to-transparent flex items-center justify-center">
-                          <div className="w-14 h-14 rounded-full bg-white/90 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform duration-300">
+                          <button
+                            type="button"
+                            aria-label={`${lang === "ar" ? "شاهد" : "Watch"}: ${title}`}
+                            onClick={(e) => { e.stopPropagation(); setVideoModalId(video.youtubeId); }}
+                            className="w-14 h-14 rounded-full bg-white/90 flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform duration-300"
+                          >
                             <PlayCircle className="w-8 h-8 text-primary fill-primary" />
-                          </div>
+                          </button>
                         </div>
                         {isSuhaib && (
                           <div className="absolute top-3 start-3">
@@ -987,14 +994,14 @@ export default function Home() {
                           </div>
                         )}
                       </div>
-                      <div className="p-5">
+                      <div className="p-4 sm:p-5">
                         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-accent/10 text-accent text-xs font-semibold mb-3 border border-accent/20">
                           <Lightbulb className="w-3 h-3 shrink-0" />
                           {skill}
                         </div>
                         <h3 className="font-serif text-base font-bold leading-snug mb-1">{title}</h3>
-                        <p className="text-muted-foreground text-sm mb-4">{speaker}</p>
-                        <div className="bg-secondary/40 rounded-xl p-3 border border-border/60">
+                        <p className="hidden text-muted-foreground text-sm mb-4 sm:block">{speaker}</p>
+                        <div className="hidden bg-secondary/40 rounded-xl p-3 border border-border/60 sm:block">
                           <p className="text-xs font-bold text-foreground/70 mb-1">{t.videos.skillLabel}</p>
                           <p className="text-xs text-muted-foreground leading-relaxed">{learn}</p>
                         </div>
@@ -1002,6 +1009,11 @@ export default function Home() {
                     </motion.div>
                   );
                 })}
+            </div>
+            <div className="mt-8 flex justify-center">
+              <Button variant="outline" className="rounded-full px-6" onClick={() => navigate("/library")}>
+                {lang === "ar" ? "انتقل إلى المكتبة التعليمية" : "Open the learning library"}
+              </Button>
             </div>
           </div>
         </section>
@@ -1011,18 +1023,18 @@ export default function Home() {
         {(cms["testimonials"]?.visible ?? true) && (<TestimonialsSection />)}
 
         {/* ── REPEATING CTA ── */}
-        <JourneyCta testIdSuffix="after-testimonials" />
+        <div className="hidden md:block"><JourneyCta testIdSuffix="after-testimonials" /></div>
 
         {/* ── FAQ ── */}
         {(cms["faq"]?.visible ?? true) && (
-        <section className="py-14 md:py-24 bg-background">
+        <section className="py-12 md:py-24 bg-background">
           <div className="container mx-auto px-6 max-w-4xl">
-            <div className="text-center mb-16">
+            <div className="text-center mb-6 md:mb-16">
               <h2 className="font-serif text-4xl font-bold mb-4">{getSectionContent(cms, "faq", lang, "heading", t.faq.heading)}</h2>
               <p className="text-xl text-muted-foreground">{getSectionContent(cms, "faq", lang, "subheading", t.faq.sub)}</p>
             </div>
             {(() => {
-              const perPage = 5;
+              const perPage = 3;
               const totalPages = Math.ceil(faqItems.length / perPage);
               const paginated = faqItems.slice(faqPage * perPage, (faqPage + 1) * perPage);
               return (
@@ -1055,7 +1067,7 @@ export default function Home() {
                   {totalPages > 1 && (
                     <div className="flex items-center justify-center gap-2 mt-8">
                       {Array.from({ length: totalPages }, (_, p) => (
-                        <button key={p} onClick={() => { setFaqPage(p); setExpandedFaq(null); }} className={`w-9 h-9 rounded-full text-sm font-bold transition-all ${p === faqPage ? "bg-primary text-white shadow-md" : "bg-secondary text-muted-foreground hover:bg-secondary/80"}`}>
+                        <button key={p} onClick={() => { setFaqPage(p); setExpandedFaq(null); }} className={`w-11 h-11 rounded-full text-sm font-bold transition-all ${p === faqPage ? "bg-primary text-white shadow-md" : "bg-secondary text-muted-foreground hover:bg-secondary/80"}`}>
                           {p + 1}
                         </button>
                       ))}
@@ -1070,10 +1082,10 @@ export default function Home() {
 
         {/* ── ENROLLMENT FORM ── */}
         {(cms["enrollment-form"]?.visible ?? true) && (
-        <section id="enroll" className="py-14 md:py-24 bg-secondary/20 border-t border-border">
-          <div className="container mx-auto px-6">
-            <div className="max-w-6xl mx-auto bg-card rounded-[2.5rem] shadow-xl overflow-hidden border border-border/50 grid lg:grid-cols-5">
-              <div className="lg:col-span-3 p-8 md:p-12">
+        <section id="enroll" className="py-10 md:py-16 bg-secondary/20 border-t border-border">
+          <div className="container mx-auto px-4 sm:px-6">
+            <div className="max-w-5xl mx-auto bg-card rounded-3xl shadow-lg overflow-hidden border border-border/60 grid lg:grid-cols-3">
+              <div className="lg:col-span-2 p-4 sm:p-6 md:p-8">
                 <AnimatePresence mode="wait">
                   {enrollSuccess ? (
                     <motion.div
@@ -1164,7 +1176,29 @@ export default function Home() {
               </div>
 
               {/* Legacy form removed — replaced by EnrollmentWizard above */}
-              <div className="lg:col-span-2 bg-primary text-primary-foreground p-8 md:p-12 flex flex-col justify-between relative overflow-hidden">
+              <details className="lg:hidden border-t border-primary/20 bg-primary text-primary-foreground">
+                <summary className="flex min-h-11 cursor-pointer items-center justify-between px-5 py-3 font-bold">
+                  <span>{lang === "ar" ? "ماذا يحدث بعد إرسال الطلب؟" : "What happens after submitting?"}</span>
+                  <ChevronDown className="h-5 w-5" aria-hidden />
+                </summary>
+                <div className="space-y-3 border-t border-primary-foreground/15 px-5 py-4">
+                  {[
+                    { num: "01", label: t.enroll.sidePanelStep1, desc: t.enroll.sidePanelStep1Desc },
+                    { num: "02", label: t.enroll.sidePanelStep2, desc: t.enroll.sidePanelStep2Desc },
+                    { num: "03", label: t.enroll.sidePanelStep3, desc: t.enroll.sidePanelStep3Desc },
+                  ].map((step) => (
+                    <div key={step.num} className="flex gap-3 border-b border-primary-foreground/10 pb-3 last:border-0 last:pb-0">
+                      <span className="font-serif text-xl font-bold text-primary-foreground/40">{step.num}</span>
+                      <div>
+                        <p className="text-sm font-semibold">{step.label}</p>
+                        <p className="mt-0.5 text-xs text-primary-foreground/65">{step.desc}</p>
+                      </div>
+                    </div>
+                  ))}
+                  <a href="mailto:info@bikalima.com" className="inline-flex min-h-11 items-center text-sm font-bold underline underline-offset-4">info@bikalima.com</a>
+                </div>
+              </details>
+              <div className="bg-primary text-primary-foreground p-7 hidden lg:flex flex-col justify-between relative overflow-hidden">
                 <div className="absolute top-0 right-0 w-64 h-64 bg-accent rounded-full blur-[100px] opacity-20 -mr-20 -mt-20" />
                 <div className="absolute bottom-0 left-0 w-48 h-48 bg-primary-foreground/5 rounded-full blur-[80px] -ml-16 -mb-16" />
                 <div className="relative z-10">
@@ -1173,17 +1207,17 @@ export default function Home() {
                       {lang === "ar" ? "رحلة التحويل" : "Transformation Journey"}
                     </span>
                   </div>
-                  <h3 className="font-serif text-3xl md:text-4xl font-bold mb-5 leading-tight whitespace-pre-line">{t.enroll.sidePanelTitle}</h3>
-                  <p className="text-primary-foreground/75 text-base leading-relaxed mb-8">{t.enroll.sidePanelText}</p>
+                  <h3 className="font-serif text-2xl font-bold mb-3 leading-tight whitespace-pre-line">{t.enroll.sidePanelTitle}</h3>
+                  <p className="text-primary-foreground/75 text-sm leading-relaxed mb-5">{t.enroll.sidePanelText}</p>
 
-                  <div className="mb-8 space-y-0">
+                  <div className="mb-5 space-y-0">
                     {[
                       { num: "01", label: t.enroll.sidePanelStep1, desc: t.enroll.sidePanelStep1Desc },
                       { num: "02", label: t.enroll.sidePanelStep2, desc: t.enroll.sidePanelStep2Desc },
                       { num: "03", label: t.enroll.sidePanelStep3, desc: t.enroll.sidePanelStep3Desc },
                     ].map((step, i) => (
-                      <div key={i} className="flex items-start gap-4 py-3 border-b border-primary-foreground/10 last:border-0">
-                        <span className="text-2xl font-bold font-serif text-primary-foreground/20 leading-none shrink-0 mt-0.5">{step.num}</span>
+                      <div key={i} className="flex items-start gap-3 py-2.5 border-b border-primary-foreground/10 last:border-0">
+                        <span className="text-lg font-bold font-serif text-primary-foreground/25 leading-none shrink-0 mt-0.5">{step.num}</span>
                         <div>
                           <p className="font-semibold text-primary-foreground text-sm">{step.label}</p>
                           <p className="text-primary-foreground/55 text-xs mt-0.5">{step.desc}</p>
@@ -1192,14 +1226,15 @@ export default function Home() {
                     ))}
                   </div>
 
-                  <div className="space-y-4">
+                  <div className="rounded-2xl bg-primary-foreground/10 border border-primary-foreground/15 p-4 space-y-3">
+                    <p className="font-bold text-sm">{lang === "ar" ? "هل لديك سؤال؟" : "Have a question?"}</p>
                     <a href="https://wa.me/97455377065" target="_blank" rel="noopener noreferrer" className="flex items-center gap-4 group cursor-pointer">
                       <div className="w-10 h-10 rounded-full bg-[#25D366]/20 flex items-center justify-center shrink-0 group-hover:bg-[#25D366]/30 transition-colors">
                         <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current text-[#25D366]"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>
                       </div>
                       <p className="text-sm text-primary-foreground/70 group-hover:text-primary-foreground transition-colors">{lang === "ar" ? "تواصل عبر واتساب" : "Chat on WhatsApp"}</p>
                     </a>
-                    <div className="flex items-center gap-4">
+                    <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-full bg-primary-foreground/10 flex items-center justify-center shrink-0"><MessageCircle className="w-5 h-5" /></div>
                       <div>
                         <p className="text-xs text-primary-foreground/50">{t.enroll.quickQ}</p>
@@ -1207,11 +1242,6 @@ export default function Home() {
                       </div>
                     </div>
                   </div>
-                </div>
-                <div className="relative z-10 mt-10 bg-primary-foreground/10 p-6 rounded-2xl border border-primary-foreground/20">
-                  <div className="text-primary-foreground/30 text-4xl font-serif leading-none mb-2 select-none">"</div>
-                  <p className="font-serif font-medium leading-relaxed text-base text-center px-2">{t.enroll.sideQuote}</p>
-                  <div className="text-primary-foreground/30 text-4xl font-serif leading-none mt-1 text-right select-none">"</div>
                 </div>
               </div>
             </div>
@@ -1263,7 +1293,11 @@ export default function Home() {
                       exit={{ opacity: 0, scale: 0.96 }}
                       transition={{ duration: 0.2 }}
                       src={allPhotos[lightboxIndex]?.src}
-                      alt=""
+                      alt={
+                        allPhotos[lightboxIndex]
+                          ? photoName(allPhotos[lightboxIndex], lightboxIndex, allPhotos.length, lang)
+                          : ""
+                      }
                       className="max-w-[90vw] max-h-[85vh] object-contain rounded-xl shadow-2xl"
                       onClick={(e) => e.stopPropagation()}
                     />
@@ -1314,6 +1348,7 @@ export default function Home() {
               onClick={(e) => e.stopPropagation()}
             >
               <iframe
+                title={lang === "ar" ? "فيديو من معرض بكلمة" : "Bikalima gallery video"}
                 key={videoModalId}
                 src={`https://www.youtube.com/embed/${videoModalId}?autoplay=1&cc_load_policy=1&cc_lang_pref=ar&hl=ar`}
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"

@@ -1,5 +1,11 @@
 import Stripe from "stripe";
 import {
+  JOD,
+  currencyByCode,
+  toMinorUnits,
+  type CurrencyConfig,
+} from "@workspace/pricing";
+import {
   type IntegrationService,
   type IntegrationStatus,
   type NotConfiguredResult,
@@ -19,6 +25,7 @@ type CheckoutSessionInput = {
   successUrl: string;
   cancelUrl: string;
   metadata?: Record<string, string>;
+  idempotencyKey?: string;
 };
 
 type CheckoutSessionResult =
@@ -40,8 +47,27 @@ type SessionStatusResult =
   | NotConfiguredResult
   | { ok: false; reason: "error"; message: string };
 
-let cachedClient: Stripe | null = null;
-function getClient(): Stripe | null {
+type WebhookResult =
+  | {
+      ok: true;
+      eventId: string;
+      eventType: string;
+      sessionId: string | null;
+      paymentIntentId: string | null;
+      paid: boolean;
+      amountTotal: number | null;
+      currency: string | null;
+      metadata: Record<string, string>;
+    }
+  | { ok: false; reason: "not_configured" | "invalid_signature"; message: string };
+
+type RefundResult =
+  | { ok: true; refundId: string; amountMinor: number; status: string | null }
+  | NotConfiguredResult
+  | { ok: false; reason: "error"; message: string };
+
+let cachedClient: InstanceType<typeof Stripe> | null = null;
+function getClient(): InstanceType<typeof Stripe> | null {
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) return null;
   if (!cachedClient) {
@@ -55,27 +81,32 @@ function detectProvider(): PaymentProviderName {
   return "unknown";
 }
 
-// Stripe expects amounts in the smallest currency unit. JOD is a 3-decimal
-// currency (smallest unit = 1 fils = 0.001 JOD), USD/EUR are 2-decimal,
-// JPY/KWD/etc. are zero-decimal. We default to 2 decimals and override the
-// known 3-decimal currencies used in the region.
-const THREE_DECIMAL_CURRENCIES = new Set(["bhd", "iqd", "jod", "kwd", "omr", "tnd"]);
-const ZERO_DECIMAL_CURRENCIES = new Set([
-  "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg",
-  "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf",
-]);
-
-export function toMinorUnits(amount: number, currency: string): number {
-  const c = currency.toLowerCase();
-  if (ZERO_DECIMAL_CURRENCIES.has(c)) return Math.round(amount);
-  if (THREE_DECIMAL_CURRENCIES.has(c)) return Math.round(amount * 1000);
-  return Math.round(amount * 100);
+/**
+ * Which currency this account will actually be charged in.
+ *
+ * Every price is stored in JOD, but Stripe refuses JOD from a US-registered
+ * account and does not support Jordan as a country at all, so an account that
+ * could take JOD is not obtainable. STRIPE_CHARGE_CURRENCY names the currency
+ * to charge instead; the amount is converted from the JOD price using the same
+ * table the browser quoted the buyer from.
+ *
+ * Defaults to JOD, so an account that does support it keeps today's behaviour
+ * and nothing changes without the variable being set. An unrecognised code
+ * falls back to JOD rather than guessing — better a checkout that fails loudly
+ * with Stripe's own message than one that charges in a currency nobody chose.
+ */
+export function chargeCurrency(): CurrencyConfig {
+  const configured = process.env.STRIPE_CHARGE_CURRENCY;
+  if (!configured) return JOD;
+  return currencyByCode(configured) ?? JOD;
 }
 
 export const paymentService: IntegrationService & {
   providerName(): PaymentProviderName;
   createCheckoutSession(input: CheckoutSessionInput): Promise<CheckoutSessionResult>;
   getSessionStatus(sessionId: string): Promise<SessionStatusResult>;
+  verifyWebhook(payload: Buffer, signature: string): WebhookResult;
+  refundPayment(input: { paymentIntentId: string; amount?: number; currency: string; idempotencyKey: string }): Promise<RefundResult>;
 } = {
   provider: "payment",
 
@@ -125,8 +156,10 @@ export const paymentService: IntegrationService & {
         customer_email: input.customerEmail,
         success_url: input.successUrl,
         cancel_url: input.cancelUrl,
+        // Keep the Checkout lifetime aligned with the coupon reservation.
+        expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
         metadata: input.metadata ?? {},
-      });
+      }, input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : undefined);
       if (!session.url) {
         return { ok: false, reason: "error", message: "stripe_no_session_url" };
       }
@@ -166,6 +199,54 @@ export const paymentService: IntegrationService & {
     } catch (err) {
       const message = err instanceof Error ? err.message : "stripe_unknown_error";
       return { ok: false, reason: "error", message };
+    }
+  },
+
+  verifyWebhook(payload, signature) {
+    const stripe = getClient();
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!stripe || !webhookSecret) {
+      return { ok: false, reason: "not_configured", message: "stripe_webhook_not_configured" };
+    }
+    try {
+      const event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
+      const object = event.data.object as Stripe.Checkout.Session | Stripe.Charge;
+      const isSession = "payment_status" in object && "metadata" in object;
+      const metadata: Record<string, string> = {};
+      for (const [key, value] of Object.entries(object.metadata ?? {})) {
+        if (typeof value === "string") metadata[key] = value;
+      }
+      const paymentIntent = "payment_intent" in object ? object.payment_intent : null;
+      const paymentIntentId = typeof paymentIntent === "string" ? paymentIntent : paymentIntent?.id ?? null;
+      return {
+        ok: true,
+        eventId: event.id,
+        eventType: event.type,
+        sessionId: isSession ? object.id : null,
+        paymentIntentId,
+        paid: isSession ? object.payment_status === "paid" : event.type === "charge.succeeded",
+        amountTotal: isSession ? object.amount_total ?? null : object.amount ?? null,
+        currency: object.currency ?? null,
+        metadata,
+      };
+    } catch (err) {
+      return { ok: false, reason: "invalid_signature", message: err instanceof Error ? err.message : "invalid_signature" };
+    }
+  },
+
+  async refundPayment(input) {
+    const { enabled, missing } = checkEnvVars(REQUIRED_ENV);
+    if (!enabled) return notConfigured("payment", missing);
+    const stripe = getClient();
+    if (!stripe) return notConfigured("payment", missing);
+    try {
+      const refund = await stripe.refunds.create({
+        payment_intent: input.paymentIntentId,
+        amount: input.amount == null ? undefined : toMinorUnits(input.amount, input.currency),
+      }, { idempotencyKey: input.idempotencyKey });
+      return { ok: true, refundId: refund.id, amountMinor: refund.amount, status: refund.status ?? null };
+    } catch (err) {
+      return { ok: false, reason: "error", message: err instanceof Error ? err.message : "stripe_refund_error" };
     }
   },
 };

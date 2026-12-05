@@ -14,11 +14,12 @@ import {
   reviewsTable,
   siteSettingsTable,
   speechEvaluationsTable,
+  discountCodesTable,
+  orderEventsTable,
 } from "@workspace/db";
-import { db as _db, courseTrainersTable, trainerLearnerNotesTable, assignmentsTable, assignmentSubmissionsTable, lessonSessionAttendanceTable } from "@workspace/db";
+import { db as _db, courseTrainersTable, trainerLearnerNotesTable, assignmentsTable, assignmentSubmissionsTable, lessonSessionAttendanceTable, liveSessionsTable } from "@workspace/db";
 import { eq, desc, sql, asc, inArray, and, gte } from "drizzle-orm";
 import {
-  ADMIN_EMAILS,
   isAdmin,
   isSupervisorOrAdmin,
   isMasterAccount,
@@ -29,8 +30,12 @@ import {
   countAdmins,
   type Role,
 } from "../lib/admin.js";
+import { isCourseTrainer, trainerCourseIds } from "../lib/course-access.js";
 import { createNotification } from "../lib/notifications.js";
 import { recordAuditLog, awardBadgeIfEligible } from "../lib/platform.js";
+import { paymentService } from "../integrations/paymentService.js";
+import { markOrderPaid, releaseDiscountReservation } from "./orders.js";
+import { isUniqueViolation } from "../lib/db-errors.js";
 
 const router: IRouter = Router();
 
@@ -43,35 +48,12 @@ async function getScopedCourseIds(req: Request): Promise<string[] | null> {
   // Sales/support can see all data (read-only via UI) — treated as unscoped for reads.
   if (req.user.role === "sales") return null;
   if (req.user.role !== "trainer") return [];
-  const rows = await db
-    .select({ courseId: courseTrainersTable.courseId })
-    .from(courseTrainersTable)
-    .where(eq(courseTrainersTable.userId, req.user.id));
-  return rows.map((r) => r.courseId);
+  return trainerCourseIds(req.user.id);
 }
 
-type CourseInsert = {
-  titleAr: string; titleEn: string; titleFr: string;
-  subtitleAr?: string; subtitleEn?: string;
-  descriptionAr?: string; descriptionEn?: string; descriptionFr?: string;
-  programId?: string; slug?: string; imageUrl?: string; trailerUrl?: string;
-  price?: number; discountPrice?: number; level?: string; language?: string;
-  category?: string; instructorId?: string;
-  whatYouLearnAr?: string[]; whatYouLearnEn?: string[];
-  requirementsAr?: string[]; requirementsEn?: string[];
-  targetAudienceAr?: string; targetAudienceEn?: string;
-  seoTitle?: string; seoDescription?: string;
-  isPublished?: boolean; isFeatured?: boolean;
-};
+type CourseInsert = typeof coursesTable.$inferInsert;
 
-type LessonUpdate = {
-  titleAr?: string; titleEn?: string; titleFr?: string;
-  descriptionAr?: string; descriptionEn?: string;
-  videoUrl?: string; videoType?: string; durationMinutes?: number;
-  sortOrder?: number; sectionId?: string | null;
-  isFreePreview?: boolean; isPublished?: boolean;
-  resources?: LessonResource[];
-};
+type LessonUpdate = Partial<typeof lessonsTable.$inferInsert>;
 
 type LessonResource = { titleAr: string; titleEn: string; url: string; type: string };
 
@@ -128,10 +110,12 @@ router.get("/admin/users", async (req: Request, res: Response) => {
     const users = await db.select({
       id: usersTable.id, email: usersTable.email, firstName: usersTable.firstName,
       lastName: usersTable.lastName, role: usersTable.role,
+      isSuperAdmin: usersTable.isSuperAdmin, emailVerified: usersTable.emailVerified,
       createdAt: usersTable.createdAt, updatedAt: usersTable.updatedAt,
     }).from(usersTable).orderBy(desc(usersTable.createdAt));
     res.json({ users });
   } catch (err) {
+    req.log.error({ err }, "GET /admin/users failed");
     res.status(500).json({ error: "Failed to fetch users" });
   }
 });
@@ -167,19 +151,19 @@ router.patch("/admin/users/:id/role", async (req: Request, res: Response) => {
       // touching the same user. This blocks a parallel demotion attempt
       // until we either commit or roll back.
       const lockedTargets = await tx.execute(sql`
-        SELECT id, email, role
+        SELECT id, email, role, is_super_admin AS "isSuperAdmin"
         FROM ${usersTable}
         WHERE id = ${id}
         FOR UPDATE
       `);
-      const targetRow = (lockedTargets as { rows?: Array<{ id: string; email: string; role: string }> }).rows?.[0]
-        ?? (lockedTargets as unknown as Array<{ id: string; email: string; role: string }>)[0];
+      type LockedTarget = { id: string; email: string; role: string; isSuperAdmin: boolean };
+      const targetRow = (lockedTargets as unknown as { rows?: LockedTarget[] }).rows?.[0]
+        ?? (lockedTargets as unknown as LockedTarget[])[0];
       if (!targetRow) return { ok: false, status: 404, error: "Not found" };
 
-      // The master account is hard-pinned: its role can never be changed by
-      // any caller (including the master itself). The bootstrap re-promotion
-      // in getUserRole guarantees admin even if the DB is tampered with.
-      if (ADMIN_EMAILS.includes(targetRow.email.toLowerCase())) {
+      // Explicitly provisioned super-admin accounts cannot be demoted through
+      // this general role endpoint.
+      if (targetRow.isSuperAdmin) {
         return { ok: false, status: 403, error: "Cannot change the role of the master account" };
       }
 
@@ -247,13 +231,9 @@ router.get("/admin/courses/:id/trainers", async (req: Request, res: Response) =>
     if (!isSupervisorOrAdmin(req) && req.user?.role !== "sales") {
       const userId = req.user?.id;
       if (!userId) { res.status(401).json({ error: "Not authenticated" }); return; }
-      const [own] = await db.select({ id: courseTrainersTable.id })
-        .from(courseTrainersTable)
-        .where(and(
-          eq(courseTrainersTable.courseId, req.params.id),
-          eq(courseTrainersTable.userId, userId),
-        ));
-      if (!own) { res.status(404).json({ error: "Not found" }); return; }
+      if (!(await isCourseTrainer(userId, req.params.id))) {
+        res.status(404).json({ error: "Not found" }); return;
+      }
     }
     const rows = await db.select({
       id: courseTrainersTable.id,
@@ -318,6 +298,7 @@ router.delete("/admin/courses/:id/trainers/:userId", async (req: Request, res: R
       ));
     res.json({ success: true });
   } catch (err) {
+    req.log.error({ err }, "DELETE /admin/courses/:id/trainers/:userId failed");
     res.status(500).json({ error: "Failed to remove trainer" });
   }
 });
@@ -327,15 +308,47 @@ router.patch("/admin/users/:id", async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { firstName, lastName, email } = req.body;
-    const updates: Record<string, string> = {};
-    if (firstName !== undefined) updates.firstName = firstName;
-    if (lastName !== undefined) updates.lastName = lastName;
-    if (email !== undefined) updates.email = email.toLowerCase().trim();
+    const [target] = await db.select({
+      id: usersTable.id,
+      email: usersTable.email,
+      isSuperAdmin: usersTable.isSuperAdmin,
+    }).from(usersTable).where(eq(usersTable.id, id));
+    if (!target) { res.status(404).json({ error: "Not found" }); return; }
+    const updates: Partial<typeof usersTable.$inferInsert> = {};
+    if (firstName !== undefined) updates.firstName = String(firstName).trim().slice(0, 120);
+    if (lastName !== undefined) updates.lastName = String(lastName).trim().slice(0, 120);
+    if (email !== undefined) {
+      if (target.isSuperAdmin) {
+        res.status(403).json({ error: "The super-admin email cannot be changed from this endpoint" });
+        return;
+      }
+      const normalizedEmail = String(email).toLowerCase().trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || normalizedEmail.length > 200) {
+        res.status(400).json({ error: "Invalid email" });
+        return;
+      }
+      updates.email = normalizedEmail;
+      updates.emailVerified = false;
+      updates.emailVerificationToken = null;
+      updates.emailVerificationExpiresAt = null;
+    }
     if (Object.keys(updates).length === 0) { res.status(400).json({ error: "No fields" }); return; }
     const [updated] = await db.update(usersTable).set(updates).where(eq(usersTable.id, id)).returning();
-    if (!updated) { res.status(404).json({ error: "Not found" }); return; }
+    try {
+      await recordAuditLog({
+        actor: { id: req.user?.id ?? null, email: req.user?.email ?? null },
+        action: "user.profile_admin_update",
+        entityType: "user",
+        entityId: id,
+        before: { email: target.email },
+        after: { email: updated.email, emailVerified: updated.emailVerified },
+      });
+    } catch (auditError) {
+      req.log.warn({ err: auditError, userId: id }, "Failed to record user update audit event");
+    }
     res.json({ user: updated });
   } catch (err) {
+    req.log.error({ err }, "PATCH /admin/users/:id failed");
     res.status(500).json({ error: "Failed to update user" });
   }
 });
@@ -346,10 +359,11 @@ router.delete("/admin/users/:id", async (req: Request, res: Response) => {
     const { id } = req.params;
     const [user] = await db.select().from(usersTable).where(eq(usersTable.id, id));
     if (!user) { res.status(404).json({ error: "Not found" }); return; }
-    if (ADMIN_EMAILS.includes(user.email.toLowerCase())) { res.status(403).json({ error: "Cannot delete admin" }); return; }
+    if (user.isSuperAdmin) { res.status(403).json({ error: "Cannot delete admin" }); return; }
     await db.delete(usersTable).where(eq(usersTable.id, id));
     res.json({ success: true });
   } catch (err) {
+    req.log.error({ err }, "DELETE /admin/users/:id failed");
     res.status(500).json({ error: "Failed to delete user" });
   }
 });
@@ -375,6 +389,7 @@ router.get("/admin/courses", async (req: Request, res: Response) => {
     }));
     res.json({ courses: result });
   } catch (err) {
+    req.log.error({ err }, "GET /admin/courses failed");
     res.status(500).json({ error: "Failed to fetch courses" });
   }
 });
@@ -383,7 +398,8 @@ const COURSE_FIELDS = [
   "titleAr", "titleEn", "titleFr", "subtitleAr", "subtitleEn",
   "descriptionAr", "descriptionEn", "descriptionFr",
   "programId", "slug", "imageUrl", "trailerUrl",
-  "price", "discountPrice", "level", "language", "category", "instructorId",
+  "price", "discountPrice", "recordedPrice", "zoomPrice", "blendedPrice", "deliveryFormats",
+  "level", "language", "category", "instructorId",
   "whatYouLearnAr", "whatYouLearnEn", "requirementsAr", "requirementsEn",
   "targetAudienceAr", "targetAudienceEn", "seoTitle", "seoDescription",
   "isPublished", "isFeatured",
@@ -397,10 +413,14 @@ router.post("/admin/courses", async (req: Request, res: Response) => {
     for (const key of COURSE_FIELDS) {
       if (req.body[key] !== undefined) (vals as Record<string, unknown>)[key] = req.body[key];
     }
+    if (vals.deliveryFormats && (!Array.isArray(vals.deliveryFormats) || vals.deliveryFormats.some((format) => !["recorded", "zoom", "blended"].includes(format)))) {
+      res.status(400).json({ error: "Invalid deliveryFormats" }); return;
+    }
     if (!vals.isPublished) vals.isPublished = false;
     const [course] = await db.insert(coursesTable).values(vals).returning();
     res.json({ course });
   } catch (err) {
+    req.log.error({ err }, "POST /admin/courses failed");
     res.status(500).json({ error: "Failed to create course" });
   }
 });
@@ -413,11 +433,15 @@ router.patch("/admin/courses/:id", async (req: Request, res: Response) => {
     for (const key of COURSE_FIELDS) {
       if (req.body[key] !== undefined) (updates as Record<string, unknown>)[key] = req.body[key];
     }
+    if (updates.deliveryFormats && (!Array.isArray(updates.deliveryFormats) || updates.deliveryFormats.some((format) => !["recorded", "zoom", "blended"].includes(format)))) {
+      res.status(400).json({ error: "Invalid deliveryFormats" }); return;
+    }
     if (Object.keys(updates).length === 0) { res.status(400).json({ error: "No fields" }); return; }
     const [course] = await db.update(coursesTable).set(updates).where(eq(coursesTable.id, id)).returning();
     if (!course) { res.status(404).json({ error: "Not found" }); return; }
     res.json({ course });
   } catch (err) {
+    req.log.error({ err }, "PATCH /admin/courses/:id failed");
     res.status(500).json({ error: "Failed to update course" });
   }
 });
@@ -443,6 +467,7 @@ router.delete("/admin/courses/:id", async (req: Request, res: Response) => {
     }
     res.json({ success: true });
   } catch (err) {
+    req.log.error({ err }, "DELETE /admin/courses/:id failed");
     res.status(500).json({ error: "Failed to delete course" });
   }
 });
@@ -467,6 +492,7 @@ router.post("/admin/courses/:courseId/lessons", async (req: Request, res: Respon
     }).returning();
     res.json({ lesson });
   } catch (err) {
+    req.log.error({ err }, "POST /admin/courses/:courseId/lessons failed");
     res.status(500).json({ error: "Failed to create lesson" });
   }
 });
@@ -483,6 +509,7 @@ router.patch("/admin/lessons/:id", async (req: Request, res: Response) => {
     if (!lesson) { res.status(404).json({ error: "Not found" }); return; }
     res.json({ lesson });
   } catch (err) {
+    req.log.error({ err }, "PATCH /admin/lessons/:id failed");
     res.status(500).json({ error: "Failed to update lesson" });
   }
 });
@@ -500,6 +527,7 @@ router.post("/admin/lessons/:id/resources", async (req: Request, res: Response) 
     const [updatedLesson] = await db.update(lessonsTable).set({ resources: updated }).where(eq(lessonsTable.id, id)).returning();
     res.json({ lesson: updatedLesson });
   } catch (err) {
+    req.log.error({ err }, "POST /admin/lessons/:id/resources failed");
     res.status(500).json({ error: "Failed to add resource" });
   }
 });
@@ -515,6 +543,7 @@ router.delete("/admin/lessons/:id/resources/:idx", async (req: Request, res: Res
     const [updatedLesson] = await db.update(lessonsTable).set({ resources: updated }).where(eq(lessonsTable.id, id)).returning();
     res.json({ lesson: updatedLesson });
   } catch (err) {
+    req.log.error({ err }, "DELETE /admin/lessons/:id/resources/:idx failed");
     res.status(500).json({ error: "Failed to remove resource" });
   }
 });
@@ -530,6 +559,7 @@ router.post("/admin/courses/:courseId/sections", async (req: Request, res: Respo
     }).returning();
     res.json({ section });
   } catch (err) {
+    req.log.error({ err }, "POST /admin/courses/:courseId/sections failed");
     res.status(500).json({ error: "Failed to create section" });
   }
 });
@@ -546,6 +576,7 @@ router.patch("/admin/sections/:id", async (req: Request, res: Response) => {
     if (!section) { res.status(404).json({ error: "Not found" }); return; }
     res.json({ section });
   } catch (err) {
+    req.log.error({ err }, "PATCH /admin/sections/:id failed");
     res.status(500).json({ error: "Failed to update section" });
   }
 });
@@ -556,6 +587,7 @@ router.delete("/admin/sections/:id", async (req: Request, res: Response) => {
     await db.delete(courseSectionsTable).where(eq(courseSectionsTable.id, req.params.id));
     res.json({ success: true });
   } catch (err) {
+    req.log.error({ err }, "DELETE /admin/sections/:id failed");
     res.status(500).json({ error: "Failed to delete section" });
   }
 });
@@ -596,6 +628,7 @@ router.post("/admin/courses/:id/duplicate", async (req: Request, res: Response) 
     });
     res.json({ course });
   } catch (err) {
+    req.log.error({ err }, "POST /admin/courses/:id/duplicate failed");
     res.status(500).json({ error: "Failed to duplicate course" });
   }
 });
@@ -621,6 +654,7 @@ router.delete("/admin/lessons/:id", async (req: Request, res: Response) => {
     }
     res.json({ success: true });
   } catch (err) {
+    req.log.error({ err }, "DELETE /admin/lessons/:id failed");
     res.status(500).json({ error: "Failed to delete lesson" });
   }
 });
@@ -629,12 +663,14 @@ router.post("/admin/enrollments", async (req: Request, res: Response) => {
   if (!requireSupervisorOrAdmin(req, res)) return;
   try {
     const { userId, courseId } = req.body;
-    const existing = await db.select().from(enrollmentsTable)
-      .where(sql`${enrollmentsTable.userId} = ${userId} AND ${enrollmentsTable.courseId} = ${courseId}`);
-    if (existing.length > 0) { res.status(409).json({ error: "Already enrolled" }); return; }
-    const [enrollment] = await db.insert(enrollmentsTable).values({ userId, courseId }).returning();
+    const [enrollment] = await db.insert(enrollmentsTable)
+      .values({ userId, courseId })
+      .onConflictDoNothing({ target: [enrollmentsTable.userId, enrollmentsTable.courseId] })
+      .returning();
+    if (!enrollment) { res.status(409).json({ error: "Already enrolled" }); return; }
     res.json({ enrollment });
   } catch (err) {
+    req.log.error({ err }, "POST /admin/enrollments failed");
     res.status(500).json({ error: "Failed to enroll user" });
   }
 });
@@ -645,6 +681,7 @@ router.delete("/admin/enrollments/:id", async (req: Request, res: Response) => {
     await db.delete(enrollmentsTable).where(eq(enrollmentsTable.id, req.params.id));
     res.json({ success: true });
   } catch (err) {
+    req.log.error({ err }, "DELETE /admin/enrollments/:id failed");
     res.status(500).json({ error: "Failed to remove enrollment" });
   }
 });
@@ -675,6 +712,7 @@ router.get("/admin/enrollments", async (req: Request, res: Response) => {
       : await baseSelect.where(inArray(enrollmentsTable.courseId, scope)).orderBy(desc(enrollmentsTable.enrolledAt));
     res.json({ enrollments });
   } catch (err) {
+    req.log.error({ err }, "GET /admin/enrollments failed");
     res.status(500).json({ error: "Failed to fetch enrollments" });
   }
 });
@@ -685,17 +723,20 @@ router.get("/admin/enrollment-requests", async (req: Request, res: Response) => 
     const requests = await db.select().from(enrollmentRequestsTable).orderBy(desc(enrollmentRequestsTable.createdAt));
     res.json({ requests });
   } catch (err) {
+    req.log.error({ err }, "GET /admin/enrollment-requests failed");
     res.status(500).json({ error: "Failed to fetch requests" });
   }
 });
+
+const ENROLLMENT_REQUEST_STATUSES = ["new", "pending", "contacted", "approved", "rejected"] as const;
 
 router.patch("/admin/enrollment-requests/:id", async (req: Request, res: Response) => {
   if (!requireRole(req, res, "sales")) return;
   try {
     const { status, adminNotes } = req.body;
-    const updates: { status?: string; adminNotes?: string } = {};
+    const updates: Partial<typeof enrollmentRequestsTable.$inferInsert> = {};
     if (status !== undefined) {
-      if (!ORDER_STATUSES.includes(status) && !["approved", "rejected"].includes(status)) {
+      if (!ENROLLMENT_REQUEST_STATUSES.includes(status)) {
         res.status(400).json({ error: "Invalid status" });
         return;
       }
@@ -723,14 +764,13 @@ router.patch("/admin/enrollment-requests/:id", async (req: Request, res: Respons
     }
     res.json({ request: updated });
   } catch (err) {
+    req.log.error({ err }, "PATCH /admin/enrollment-requests/:id failed");
     res.status(500).json({ error: "Failed to update request" });
   }
 });
 
 // Sales/support staff need read access + status updates for the order pipeline.
-const ORDER_STATUSES = ["new", "contacted", "paid", "completed", "cancelled",
-  // Legacy values kept for backward compatibility with rows already in the DB.
-  "pending", "confirmed", "shipped", "delivered"] as const;
+const WORKBOOK_ORDER_STATUSES = ["pending", "confirmed", "shipped", "delivered"] as const;
 
 router.get("/admin/workbook-orders", async (req: Request, res: Response) => {
   if (!requireRole(req, res, "supervisor", "sales")) return;
@@ -738,6 +778,7 @@ router.get("/admin/workbook-orders", async (req: Request, res: Response) => {
     const orders = await db.select().from(workbookOrdersTable).orderBy(desc(workbookOrdersTable.createdAt));
     res.json({ orders });
   } catch (err) {
+    req.log.error({ err }, "GET /admin/workbook-orders failed");
     res.status(500).json({ error: "Failed to fetch orders" });
   }
 });
@@ -746,13 +787,14 @@ router.patch("/admin/workbook-orders/:id", async (req: Request, res: Response) =
   if (!requireRole(req, res, "supervisor", "sales")) return;
   try {
     const { status, adminNotes } = req.body;
-    const updates: { status?: string; adminNotes?: string } = {};
+    const updates: Partial<typeof workbookOrdersTable.$inferInsert> = {};
     if (status !== undefined) {
-      if (!ORDER_STATUSES.includes(status)) {
-        res.status(400).json({ error: "Invalid status", allowed: ORDER_STATUSES });
+      const workbookStatus = status as (typeof WORKBOOK_ORDER_STATUSES)[number];
+      if (!WORKBOOK_ORDER_STATUSES.includes(workbookStatus)) {
+        res.status(400).json({ error: "Invalid status", allowed: WORKBOOK_ORDER_STATUSES });
         return;
       }
-      updates.status = status;
+      updates.status = workbookStatus;
     }
     // Sales role is restricted to status + notes, never the order contents.
     if (adminNotes !== undefined) updates.adminNotes = adminNotes;
@@ -777,6 +819,7 @@ router.patch("/admin/workbook-orders/:id", async (req: Request, res: Response) =
     }
     res.json({ order: updated });
   } catch (err) {
+    req.log.error({ err }, "PATCH /admin/workbook-orders/:id failed");
     res.status(500).json({ error: "Failed to update order" });
   }
 });
@@ -822,6 +865,7 @@ router.get("/my/courses", async (req: Request, res: Response) => {
 
     res.json({ courses: result });
   } catch (err) {
+    req.log.error({ err }, "GET /my/courses failed");
     res.status(500).json({ error: "Failed to fetch courses" });
   }
 });
@@ -834,7 +878,11 @@ router.post("/my/lessons/:lessonId/complete", async (req: Request, res: Response
     const [lesson] = await db.select().from(lessonsTable).where(eq(lessonsTable.id, lessonId));
     if (!lesson) { res.status(404).json({ error: "Lesson not found" }); return; }
     const enrollment = await db.select().from(enrollmentsTable)
-      .where(and(eq(enrollmentsTable.userId, userId), eq(enrollmentsTable.courseId, lesson.courseId)));
+      .where(and(
+        eq(enrollmentsTable.userId, userId),
+        eq(enrollmentsTable.courseId, lesson.courseId),
+        eq(enrollmentsTable.status, "active"),
+      ));
     if (enrollment.length === 0) { res.status(403).json({ error: "Not enrolled in this course" }); return; }
 
     // Gate: when the lesson has any required+published interactive activity,
@@ -857,12 +905,12 @@ router.post("/my/lessons/:lessonId/complete", async (req: Request, res: Response
     const existing = await db.select().from(lessonProgressTable)
       .where(and(eq(lessonProgressTable.userId, userId), eq(lessonProgressTable.lessonId, lessonId)));
     const wasAlreadyCompleted = existing.length > 0 && existing[0].completed === true;
-    if (existing.length > 0) {
-      await db.update(lessonProgressTable).set({ completed: true, completedAt: new Date() })
-        .where(eq(lessonProgressTable.id, existing[0].id));
-    } else {
-      await db.insert(lessonProgressTable).values({ userId, lessonId, completed: true, completedAt: new Date() });
-    }
+    await db.insert(lessonProgressTable)
+      .values({ userId, lessonId, completed: true, completedAt: new Date() })
+      .onConflictDoUpdate({
+        target: [lessonProgressTable.userId, lessonProgressTable.lessonId],
+        set: { completed: true, completedAt: new Date() },
+      });
 
     // ── Badges: only fire on a fresh completion to avoid spam on re-clicks
     const newlyAwarded: { key: string; titleAr: string; titleEn: string; icon: string; colorClass: string }[] = [];
@@ -900,6 +948,7 @@ router.post("/my/lessons/:lessonId/complete", async (req: Request, res: Response
     }
     res.json({ success: true, awardedBadges: newlyAwarded });
   } catch (err) {
+    req.log.error({ err }, "POST /my/lessons/:lessonId/complete failed");
     res.status(500).json({ error: "Failed to update progress" });
   }
 });
@@ -909,7 +958,10 @@ router.get("/admin/instructors", async (req: Request, res: Response) => {
   try {
     const instructors = await db.select().from(instructorsTable).orderBy(asc(instructorsTable.nameAr));
     res.json({ instructors });
-  } catch { res.status(500).json({ error: "Failed to fetch instructors" }); }
+  } catch (err) {
+    req.log.error({ err }, "GET /admin/instructors failed");
+    res.status(500).json({ error: "Failed to fetch instructors" });
+  }
 });
 
 router.post("/admin/instructors", async (req: Request, res: Response) => {
@@ -919,7 +971,10 @@ router.post("/admin/instructors", async (req: Request, res: Response) => {
     if (!nameAr || !nameEn) { res.status(400).json({ error: "nameAr and nameEn required" }); return; }
     const [instructor] = await db.insert(instructorsTable).values({ nameAr, nameEn, bioAr, bioEn, photoUrl, email }).returning();
     res.json({ instructor });
-  } catch { res.status(500).json({ error: "Failed to create instructor" }); }
+  } catch (err) {
+    req.log.error({ err }, "POST /admin/instructors failed");
+    res.status(500).json({ error: "Failed to create instructor" });
+  }
 });
 
 router.patch("/admin/instructors/:id", async (req: Request, res: Response) => {
@@ -933,7 +988,10 @@ router.patch("/admin/instructors/:id", async (req: Request, res: Response) => {
     const [instructor] = await db.update(instructorsTable).set(updates).where(eq(instructorsTable.id, req.params.id)).returning();
     if (!instructor) { res.status(404).json({ error: "Not found" }); return; }
     res.json({ instructor });
-  } catch { res.status(500).json({ error: "Failed to update instructor" }); }
+  } catch (err) {
+    req.log.error({ err }, "PATCH /admin/instructors/:id failed");
+    res.status(500).json({ error: "Failed to update instructor" });
+  }
 });
 
 router.delete("/admin/instructors/:id", async (req: Request, res: Response) => {
@@ -941,7 +999,10 @@ router.delete("/admin/instructors/:id", async (req: Request, res: Response) => {
   try {
     await db.delete(instructorsTable).where(eq(instructorsTable.id, req.params.id));
     res.json({ success: true });
-  } catch { res.status(500).json({ error: "Failed to delete instructor" }); }
+  } catch (err) {
+    req.log.error({ err }, "DELETE /admin/instructors/:id failed");
+    res.status(500).json({ error: "Failed to delete instructor" });
+  }
 });
 
 router.get("/admin/revenue", async (req: Request, res: Response) => {
@@ -1008,11 +1069,12 @@ router.get("/admin/revenue", async (req: Request, res: Response) => {
       topEnrolled,
     });
   } catch (err) {
+    req.log.error({ err }, "GET /admin/revenue failed");
     res.status(500).json({ error: "Failed to fetch revenue" });
   }
 });
 
-const VALID_ORDER_STATUSES = ["pending", "paid", "cancelled"] as const;
+const VALID_ORDER_STATUSES = ["pending", "awaiting_payment", "paid", "failed", "expired", "cancelled", "partially_refunded", "refunded"] as const;
 type OrderStatus = typeof VALID_ORDER_STATUSES[number];
 
 async function adminGetLmsOrders(req: Request, res: Response) {
@@ -1029,8 +1091,20 @@ async function adminGetLmsOrders(req: Request, res: Response) {
         buyerEmail: ordersTable.buyerEmail,
         buyerPhone: ordersTable.buyerPhone,
         amount: ordersTable.amount,
+        originalAmount: ordersTable.originalAmount,
+        discountAmount: ordersTable.discountAmount,
+        discountCode: ordersTable.discountCode,
+        deliveryFormat: ordersTable.deliveryFormat,
         currency: ordersTable.currency,
         status: ordersTable.status,
+        paymentProvider: ordersTable.paymentProvider,
+        paymentSessionId: ordersTable.paymentSessionId,
+        paymentIntentId: ordersTable.paymentIntentId,
+        paidAt: ordersTable.paidAt,
+        cancelledAt: ordersTable.cancelledAt,
+        refundedAt: ordersTable.refundedAt,
+        refundAmount: ordersTable.refundAmount,
+        failureCode: ordersTable.failureCode,
         paymentNotes: ordersTable.paymentNotes,
         adminNotes: ordersTable.adminNotes,
         adminApprovedBy: ordersTable.adminApprovedBy,
@@ -1041,7 +1115,8 @@ async function adminGetLmsOrders(req: Request, res: Response) {
       .leftJoin(coursesTable, eq(ordersTable.courseId, coursesTable.id))
       .orderBy(desc(ordersTable.createdAt));
     res.json({ orders: orders.map(o => ({ ...o, courseTitle: o.courseTitleAr ?? o.courseTitleEn ?? null })) });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "adminGetLmsOrders failed");
     res.status(500).json({ error: "Failed to fetch LMS orders" });
   }
 }
@@ -1053,7 +1128,7 @@ async function adminPatchLmsOrder(req: Request, res: Response) {
     const { status, adminNotes } = req.body as { status?: string; adminNotes?: string };
 
     if (status !== undefined && !VALID_ORDER_STATUSES.includes(status as OrderStatus)) {
-      res.status(400).json({ error: "Invalid status. Must be pending, paid, or cancelled." });
+      res.status(400).json({ error: "Invalid order status." });
       return;
     }
 
@@ -1065,10 +1140,31 @@ async function adminPatchLmsOrder(req: Request, res: Response) {
       }
     }
 
-    const updates: { updatedAt: Date; status?: string; adminNotes?: string; adminApprovedBy?: string } = { updatedAt: new Date() };
+    const updates: Partial<typeof ordersTable.$inferInsert> = { updatedAt: new Date() };
     if (status !== undefined) updates.status = status;
     if (adminNotes !== undefined) updates.adminNotes = adminNotes;
     if (status === "paid" && req.user) updates.adminApprovedBy = req.user.id;
+
+    if (status === "paid") {
+      let order;
+      try {
+        order = await markOrderPaid({ orderId: id, source: "admin", actorUserId: req.user?.id ?? null });
+      } catch (error) {
+        if ((error as Error).message === "discount_reservation_expired") {
+          res.status(409).json({ error: "انتهى حجز كود الخصم أو نفدت مرات استخدامه؛ أنشئ طلباً جديداً قبل اعتماد الدفع." });
+          return;
+        }
+        if ((error as Error).message === "order_not_payable") {
+          res.status(409).json({ error: "لا يمكن اعتماد طلب ملغى كطلب مدفوع." });
+          return;
+        }
+        throw error;
+      }
+      if (!order) { res.status(404).json({ error: "Order not found" }); return; }
+      if (adminNotes !== undefined) await db.update(ordersTable).set({ adminNotes, adminApprovedBy: req.user?.id ?? null, updatedAt: new Date() }).where(eq(ordersTable.id, id));
+      res.json({ order: { ...order, status: "paid" } });
+      return;
+    }
 
     let order: typeof ordersTable.$inferSelect | undefined;
     await db.transaction(async (tx) => {
@@ -1076,25 +1172,22 @@ async function adminPatchLmsOrder(req: Request, res: Response) {
       if (!updated) return;
       order = updated;
 
-      if (updated.userId && updated.courseId && (status === "paid" || status === "cancelled")) {
+      if (updated.userId && updated.courseId && status === "cancelled") {
         const existing = await tx
           .select()
           .from(enrollmentsTable)
           .where(and(eq(enrollmentsTable.userId, updated.userId), eq(enrollmentsTable.courseId, updated.courseId)));
-        if (status === "paid") {
-          if (existing.length === 0) {
-            await tx.insert(enrollmentsTable).values({ userId: updated.userId, courseId: updated.courseId, status: "active", enrolledAt: new Date() });
-          } else if (existing[0].status !== "active") {
-            await tx.update(enrollmentsTable).set({ status: "active" }).where(eq(enrollmentsTable.id, existing[0].id));
-          }
-        } else if (status === "cancelled" && existing.length > 0 && existing[0].status === "active") {
+        if (existing.length > 0 && existing[0].status === "active") {
           await tx.update(enrollmentsTable).set({ status: "suspended" }).where(eq(enrollmentsTable.id, existing[0].id));
         }
       }
+      await tx.insert(orderEventsTable).values({ orderId: updated.id, type: `status_${status ?? "notes_updated"}`, actorUserId: req.user?.id ?? null, data: { adminNotes: adminNotes ?? null } });
     });
+    if (status === "cancelled" || status === "failed" || status === "expired") await releaseDiscountReservation(id, `admin_${status}`);
     if (!order) { res.status(404).json({ error: "Order not found" }); return; }
     res.json({ order });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "adminPatchLmsOrder failed");
     res.status(500).json({ error: "Failed to update LMS order" });
   }
 }
@@ -1169,13 +1262,75 @@ router.get("/admin/student-progress", async (req: Request, res: Response) => {
     });
 
     res.json({ progress });
-  } catch {
+  } catch (err) {
+    req.log.error({ err }, "GET /admin/student-progress failed");
     res.status(500).json({ error: "Failed to fetch student progress" });
   }
 });
 router.get("/admin/orders", adminGetLmsOrders);
 router.patch("/admin/lms-orders/:id", adminPatchLmsOrder);
 router.patch("/admin/orders/:id", adminPatchLmsOrder);
+
+router.post("/admin/orders/:id/refund", async (req: Request, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  const outcome = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT ${ordersTable.id} FROM ${ordersTable} WHERE ${ordersTable.id} = ${req.params.id} FOR UPDATE`);
+    const [order] = await tx.select().from(ordersTable).where(eq(ordersTable.id, req.params.id)).limit(1);
+    if (!order) return { kind: "not_found" as const };
+    if (!order.paymentIntentId || (order.status !== "paid" && order.status !== "partially_refunded")) {
+      return { kind: "not_refundable" as const };
+    }
+    const remaining = (order.amount ?? 0) - order.refundAmount;
+    const amount = req.body?.amount == null ? remaining : Number(req.body.amount);
+    if (!Number.isInteger(amount) || amount <= 0 || amount > remaining) return { kind: "invalid_amount" as const };
+    const result = await paymentService.refundPayment({
+      paymentIntentId: order.paymentIntentId,
+      amount,
+      currency: order.currency ?? "JOD",
+      idempotencyKey: `refund-${order.id}-${order.refundAmount}-${amount}`,
+    });
+    if (!result.ok) return { kind: "gateway_error" as const, result };
+    const refundAmount = order.refundAmount + amount;
+    const fullyRefunded = refundAmount >= (order.amount ?? 0);
+    const [updated] = await tx.update(ordersTable).set({
+      refundAmount,
+      refundedAt: new Date(),
+      status: fullyRefunded ? "refunded" : "partially_refunded",
+      updatedAt: new Date(),
+    }).where(eq(ordersTable.id, order.id)).returning();
+    await tx.insert(orderEventsTable).values({
+      orderId: order.id,
+      type: fullyRefunded ? "refunded" : "partially_refunded",
+      actorUserId: req.user?.id ?? null,
+      data: { amount, refundId: result.refundId, totalRefunded: refundAmount },
+    });
+    if (fullyRefunded && order.userId && order.courseId) {
+      await tx.update(enrollmentsTable).set({ status: "suspended" })
+        .where(and(eq(enrollmentsTable.userId, order.userId), eq(enrollmentsTable.courseId, order.courseId)));
+    }
+    return { kind: "refunded" as const, order, updated, result, amount };
+  });
+  if (outcome.kind === "not_found") return void res.status(404).json({ error: "Order not found" });
+  if (outcome.kind === "not_refundable") return void res.status(409).json({ error: "Only a paid online order can be refunded" });
+  if (outcome.kind === "invalid_amount") return void res.status(400).json({ error: "Invalid refund amount" });
+  if (outcome.kind === "gateway_error") return void res.status(502).json({ error: outcome.result.reason === "error" ? outcome.result.message : "Payment gateway not configured" });
+  await recordAuditLog({
+    actor: { id: req.user?.id ?? null, email: req.user?.email ?? null },
+    action: "order.refund",
+    entityType: "order",
+    entityId: outcome.order.id,
+    description: `Refunded ${outcome.amount} ${outcome.order.currency ?? "JOD"}`,
+    before: { status: outcome.order.status, refundAmount: outcome.order.refundAmount },
+    after: { status: outcome.updated.status, refundAmount: outcome.updated.refundAmount },
+  });
+  res.json({ order: outcome.updated, refund: outcome.result });
+});
+
+router.get("/admin/orders/:id/events", async (req: Request, res: Response) => {
+  if (!requireRole(req, res, "supervisor", "sales")) return;
+  const events = await db.select().from(orderEventsTable).where(eq(orderEventsTable.orderId, req.params.id)).orderBy(asc(orderEventsTable.createdAt));
+  res.json({ events });
+});
 
 // ===== Reviews moderation =====
 router.get("/admin/reviews", async (req: Request, res: Response) => {
@@ -1281,6 +1436,162 @@ router.patch("/admin/settings", async (req: Request, res: Response) => {
   } catch (err) {
     req.log.error({ err }, "Failed to update settings");
     res.status(500).json({ error: "Failed to update settings" });
+  }
+});
+
+// ===== Discount codes =====
+const DISCOUNT_TYPES = ["percent", "fixed"] as const;
+type DiscountType = (typeof DISCOUNT_TYPES)[number];
+
+function parseDiscountDate(value: unknown): Date | null | undefined {
+  if (value === null || value === "") return null;
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") return undefined;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+}
+
+router.get("/admin/discount-codes", async (req: Request, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    const codes = await db
+      .select({
+        id: discountCodesTable.id,
+        code: discountCodesTable.code,
+        discountType: discountCodesTable.discountType,
+        discountValue: discountCodesTable.discountValue,
+        courseId: discountCodesTable.courseId,
+        courseTitleAr: coursesTable.titleAr,
+        isActive: discountCodesTable.isActive,
+        startsAt: discountCodesTable.startsAt,
+        expiresAt: discountCodesTable.expiresAt,
+        maxUses: discountCodesTable.maxUses,
+        usedCount: discountCodesTable.usedCount,
+        createdAt: discountCodesTable.createdAt,
+        updatedAt: discountCodesTable.updatedAt,
+      })
+      .from(discountCodesTable)
+      .leftJoin(coursesTable, eq(coursesTable.id, discountCodesTable.courseId))
+      .orderBy(desc(discountCodesTable.createdAt));
+    res.json({ codes });
+  } catch (err) {
+    req.log.error({ err }, "Failed to list discount codes");
+    res.status(500).json({ error: "Failed to list discount codes" });
+  }
+});
+
+router.post("/admin/discount-codes", async (req: Request, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
+    const discountType = body.discountType as DiscountType;
+    const discountValue = Number(body.discountValue);
+    const courseId = typeof body.courseId === "string" && body.courseId ? body.courseId : null;
+    const startsAt = parseDiscountDate(body.startsAt);
+    const expiresAt = parseDiscountDate(body.expiresAt);
+    const maxUses = body.maxUses === null || body.maxUses === "" || body.maxUses === undefined ? null : Number(body.maxUses);
+
+    if (!/^[A-Z0-9_-]{3,32}$/.test(code)) {
+      res.status(400).json({ error: "الكود يجب أن يكون 3–32 حرفاً إنجليزياً أو رقماً" });
+      return;
+    }
+    if (!DISCOUNT_TYPES.includes(discountType)) {
+      res.status(400).json({ error: "نوع الخصم غير صالح" });
+      return;
+    }
+    if (!Number.isInteger(discountValue) || discountValue <= 0 || (discountType === "percent" && discountValue > 100)) {
+      res.status(400).json({ error: "قيمة الخصم غير صالحة" });
+      return;
+    }
+    if (startsAt === undefined || expiresAt === undefined || (startsAt && expiresAt && expiresAt <= startsAt)) {
+      res.status(400).json({ error: "فترة صلاحية الكود غير صالحة" });
+      return;
+    }
+    if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses <= 0)) {
+      res.status(400).json({ error: "حد الاستخدام يجب أن يكون رقماً صحيحاً موجباً" });
+      return;
+    }
+
+    const [created] = await db.insert(discountCodesTable).values({
+      code,
+      discountType,
+      discountValue,
+      courseId,
+      startsAt,
+      expiresAt,
+      maxUses,
+      isActive: body.isActive !== false,
+      createdById: req.user?.id ?? null,
+    }).returning();
+    await recordAuditLog({
+      actor: { id: req.user?.id ?? null, email: req.user?.email ?? null },
+      action: "discount_code.create",
+      entityType: "discount_code",
+      entityId: created.id,
+      description: `Created discount code ${created.code}`,
+      after: { code: created.code, discountType, discountValue, courseId, maxUses },
+    });
+    res.json({ code: created });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      res.status(409).json({ error: "هذا الكود مستخدم مسبقاً" });
+      return;
+    }
+    req.log.error({ err }, "Failed to create discount code");
+    res.status(500).json({ error: "Failed to create discount code" });
+  }
+});
+
+router.patch("/admin/discount-codes/:id", async (req: Request, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    const [current] = await db.select().from(discountCodesTable).where(eq(discountCodesTable.id, req.params.id)).limit(1);
+    if (!current) {
+      res.status(404).json({ error: "الكود غير موجود" });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const update: Partial<typeof discountCodesTable.$inferInsert> = { updatedAt: new Date() };
+    if (typeof body.isActive === "boolean") update.isActive = body.isActive;
+    if (body.startsAt !== undefined) {
+      const parsed = parseDiscountDate(body.startsAt);
+      if (parsed === undefined) { res.status(400).json({ error: "تاريخ البدء غير صالح" }); return; }
+      update.startsAt = parsed;
+    }
+    if (body.expiresAt !== undefined) {
+      const parsed = parseDiscountDate(body.expiresAt);
+      if (parsed === undefined) { res.status(400).json({ error: "تاريخ الانتهاء غير صالح" }); return; }
+      update.expiresAt = parsed;
+    }
+    if (body.maxUses !== undefined) {
+      const maxUses = body.maxUses === null || body.maxUses === "" ? null : Number(body.maxUses);
+      if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < current.usedCount || maxUses <= 0)) {
+        res.status(400).json({ error: "حد الاستخدام لا يمكن أن يكون أقل من الاستخدام الحالي" });
+        return;
+      }
+      update.maxUses = maxUses;
+    }
+    const effectiveStart = update.startsAt === undefined ? current.startsAt : update.startsAt;
+    const effectiveEnd = update.expiresAt === undefined ? current.expiresAt : update.expiresAt;
+    if (effectiveStart && effectiveEnd && effectiveEnd <= effectiveStart) {
+      res.status(400).json({ error: "تاريخ الانتهاء يجب أن يكون بعد تاريخ البدء" });
+      return;
+    }
+    const [updated] = await db.update(discountCodesTable).set(update).where(eq(discountCodesTable.id, current.id)).returning();
+    await recordAuditLog({
+      actor: { id: req.user?.id ?? null, email: req.user?.email ?? null },
+      action: "discount_code.update",
+      entityType: "discount_code",
+      entityId: current.id,
+      description: `Updated discount code ${current.code}`,
+      before: { isActive: current.isActive, startsAt: current.startsAt, expiresAt: current.expiresAt, maxUses: current.maxUses },
+      after: { isActive: updated.isActive, startsAt: updated.startsAt, expiresAt: updated.expiresAt, maxUses: updated.maxUses },
+    });
+    res.json({ code: updated });
+  } catch (err) {
+    req.log.error({ err }, "Failed to update discount code");
+    res.status(500).json({ error: "Failed to update discount code" });
   }
 });
 
@@ -1395,7 +1706,9 @@ router.get("/admin/trainer/overview", async (req: Request, res: Response) => {
         .limit(50);
     }
 
-    // Lessons in scope, plus how many attendance entries each has
+    // A lesson only enters the trainer's schedule when it has a real
+    // live_sessions row. Recorded/asynchronous lessons never create a fake
+    // attendance task.
     const lessonsQ = db
       .select({
         id: lessonsTable.id,
@@ -1411,25 +1724,91 @@ router.get("/admin/trainer/overview", async (req: Request, res: Response) => {
       : await lessonsQ.where(inArray(lessonsTable.courseId, courseIds)).orderBy(asc(lessonsTable.sortOrder)).limit(200);
 
     const lessonIds = lessons.map((l) => l.id);
-    const attCounts = lessonIds.length
+    const activeEnrollmentCourses = courseIds.length
+      ? await db
+          .selectDistinct({ courseId: enrollmentsTable.courseId })
+          .from(enrollmentsTable)
+          .where(and(
+            inArray(enrollmentsTable.courseId, courseIds),
+            eq(enrollmentsTable.status, "active"),
+          ))
+      : [];
+    const activeCourseIds = new Set(activeEnrollmentCourses.map((row) => row.courseId));
+    const liveSessions = lessonIds.length
+      ? await db
+          .select({
+            id: liveSessionsTable.id,
+            lessonId: liveSessionsTable.lessonId,
+            scheduledAt: liveSessionsTable.scheduledAt,
+            durationMinutes: liveSessionsTable.durationMinutes,
+            status: liveSessionsTable.status,
+            zoomJoinUrl: liveSessionsTable.zoomJoinUrl,
+            recordingUrl: liveSessionsTable.recordingUrl,
+          })
+          .from(liveSessionsTable)
+          .where(inArray(liveSessionsTable.lessonId, lessonIds))
+          .orderBy(asc(liveSessionsTable.scheduledAt))
+      : [];
+
+    const nowMs = Date.now();
+    const endedSessions = liveSessions.filter((session) => {
+      if (session.status === "cancelled") return false;
+      if (session.status === "ended") return true;
+      const endMs = session.scheduledAt.getTime() + session.durationMinutes * 60_000;
+      return endMs < nowMs;
+    });
+    const endedLessonIds = endedSessions.map((session) => session.lessonId);
+    const attCounts = endedLessonIds.length
       ? await db
           .select({ lessonId: lessonSessionAttendanceTable.lessonId, c: sql<number>`count(*)::int` })
           .from(lessonSessionAttendanceTable)
-          .where(inArray(lessonSessionAttendanceTable.lessonId, lessonIds))
+          .where(inArray(lessonSessionAttendanceTable.lessonId, endedLessonIds))
           .groupBy(lessonSessionAttendanceTable.lessonId)
       : [];
     const cMap = new Map<string, number>();
     for (const r of attCounts) cMap.set(r.lessonId, r.c);
-    const lessonsNeedingAttendance = lessons
-      .map((l) => ({ ...l, attendanceCount: cMap.get(l.id) ?? 0 }))
-      .filter((l) => l.attendanceCount === 0)
+    const lessonMap = new Map(lessons.map((lesson) => [lesson.id, lesson]));
+    const lessonsNeedingAttendance = endedSessions
+      .filter((session) => {
+        const lesson = lessonMap.get(session.lessonId);
+        return Boolean(
+          lesson &&
+          activeCourseIds.has(lesson.courseId) &&
+          (cMap.get(session.lessonId) ?? 0) === 0,
+        );
+      })
+      .map((session) => ({
+        ...lessonMap.get(session.lessonId)!,
+        sessionId: session.id,
+        scheduledAt: session.scheduledAt,
+        attendanceCount: 0,
+      }))
       .slice(0, 20);
 
-    // "Upcoming lessons" — next published lessons across the trainer's courses.
-    const upcomingLessons = lessons
-      .filter((l) => true)
+    const upcomingLessons = liveSessions
+      .filter((session) => {
+        if (session.status === "cancelled" || session.status === "ended") return false;
+        const endMs = session.scheduledAt.getTime() + session.durationMinutes * 60_000;
+        return endMs >= nowMs;
+      })
       .slice(0, 10)
-      .map((l) => ({ id: l.id, titleAr: l.titleAr, courseId: l.courseId, courseTitleAr: l.courseTitleAr }));
+      .map((session) => {
+        const lesson = lessonMap.get(session.lessonId)!;
+        const startMs = session.scheduledAt.getTime();
+        const derivedStatus = session.status === "scheduled" && startMs <= nowMs ? "live" : session.status;
+        return {
+          id: lesson.id,
+          sessionId: session.id,
+          titleAr: lesson.titleAr,
+          courseId: lesson.courseId,
+          courseTitleAr: lesson.courseTitleAr,
+          scheduledAt: session.scheduledAt,
+          durationMinutes: session.durationMinutes,
+          status: derivedStatus,
+          zoomJoinUrl: session.zoomJoinUrl,
+          recordingUrl: session.recordingUrl,
+        };
+      });
 
     res.json({ pendingSubmissions, lessonsNeedingAttendance, upcomingLessons });
   } catch (err) {

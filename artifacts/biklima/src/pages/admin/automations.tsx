@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Zap, Plus, X, Trash2, Edit3, PlayCircle } from "lucide-react";
 import { AdminLayout } from "./_layout";
 import { useApiFetch } from "./_shared";
+import { toast } from "@/hooks/use-toast";
 
 type Automation = {
   id: string;
@@ -67,7 +68,8 @@ export default function AdminAutomationsPage() {
   };
   const test = async (id: string) => {
     const r = await apiFetch(`/admin/automations/${id}/test`, { method: "POST" });
-    if (r.ok) alert("تم تشغيل الاختبار بنجاح ✓"); else alert("فشل الاختبار");
+    if (r.ok) toast({ title: "تم تشغيل الاختبار بنجاح ✓" });
+    else toast({ title: "فشل الاختبار", variant: "destructive" });
   };
 
   return (
@@ -175,7 +177,7 @@ function AutomationModal({
       <div className="bg-card rounded-2xl p-5 w-full max-w-2xl space-y-3 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 className="font-bold">{initial ? "تعديل الأتمتة" : "أتمتة جديدة"}</h2>
-          <button onClick={onClose}><X className="w-4 h-4" /></button>
+          <button type="button" onClick={onClose} aria-label="إغلاق"><X className="w-4 h-4" aria-hidden /></button>
         </div>
         <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="اسم الأتمتة *" className="h-9" />
         <Input value={descriptionAr} onChange={(e) => setDescriptionAr(e.target.value)} placeholder="وصف (عربي)" className="h-9" />

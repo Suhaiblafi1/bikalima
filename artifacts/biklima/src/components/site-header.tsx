@@ -9,20 +9,26 @@ import { useLang } from "@/hooks/useLang";
 import { useCurrency, CURRENCIES, CURRENCY_ORDER, getBaseUrl } from "@/lib/site-config";
 import { T, type Lang } from "@/translations";
 import { trackInterestFormSubmit } from "@/lib/analytics";
-
-function getApiBase(): string {
-  const base = import.meta.env.BASE_URL || "/";
-  return base.replace(/\/$/, "").replace(/\/[^/]+$/, "") + "/api";
-}
+import { scrollToPageSection } from "@/lib/utils";
+import { useMe } from "@/hooks/use-me";
+import { getRoleHome, isStaffRole } from "@/lib/role-routing";
 
 type NavTarget =
   | { kind: "section"; id: string; label: string }
-  | { kind: "route"; path: string; label: string };
+  | { kind: "route"; path: string; label: string }
+  | { kind: "group"; label: string; items: Array<GroupItem> };
+
+type GroupItem =
+  | { path: string; label: string }
+  | { sectionId: string; label: string };
+
+const groupKey = (i: GroupItem) => ("path" in i ? i.path : `#${i.sectionId}`);
 
 export function SiteHeader() {
   const { lang, switchLang } = useLang();
   const { currency, currencyKey, setCurrencyKey } = useCurrency();
   const { isAuthenticated, isLoading: authLoading, user, logout } = useAuth();
+  const { role } = useMe();
   const [location, navigate] = useLocation();
   const t = T[lang];
   const isRtl = lang === "ar";
@@ -31,8 +37,10 @@ export function SiteHeader() {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [currencyOpen, setCurrencyOpen] = useState(false);
+  const [resourcesOpen, setResourcesOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const isAdmin = isStaffRole(role);
+  const platformHome = getRoleHome(role);
 
   useEffect(() => {
     const onScroll = () => setIsScrolled(window.scrollY > 20);
@@ -46,18 +54,6 @@ export function SiteHeader() {
     document.documentElement.lang = lang;
   }, [isRtl, lang]);
 
-  useEffect(() => {
-    if (!isAuthenticated) { setIsAdmin(false); return; }
-    let cancelled = false;
-    // The header "Admin Panel" link should appear for any non-student staff
-    // role (admin, trainer, sales) so the role-aware page can take over.
-    fetch(`${getApiBase()}/admin/check`, { credentials: "include" })
-      .then((r) => r.json())
-      .then((d) => { if (!cancelled) setIsAdmin(!!(d.canAccessAdminArea ?? d.isAdmin)); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [isAuthenticated]);
-
   // Lock scroll when mobile menu open
   useEffect(() => {
     if (mobileOpen) {
@@ -65,15 +61,29 @@ export function SiteHeader() {
       document.body.style.overflow = "hidden";
       return () => { document.body.style.overflow = prev; };
     }
+    return undefined;
   }, [mobileOpen]);
 
+  // What a visitor is here to find sits on the bar itself; the errands people
+  // arrive already looking for — a certificate to check, a way to get in
+  // touch — move into one menu so they stop competing with the catalogue.
   const navItems: NavTarget[] = [
-    { kind: "section", id: "structure", label: t.nav.structure },
+    { kind: "route",   path: "/about",    label: lang === "ar" ? "من نحن" : "About" },
+    { kind: "section", id: "structure",   label: t.nav.structure },
     { kind: "route",   path: "/workbooks", label: t.nav.workbooks },
     { kind: "route",   path: "/gallery",   label: t.nav.gallery },
-    { kind: "section", id: "videos",      label: t.nav.videos },
-    { kind: "section", id: "events",      label: t.nav.events },
-    { kind: "route",   path: "/verify",    label: lang === "ar" ? "تحقق من شهادة" : "Verify certificate" },
+    { kind: "route",   path: "/library",   label: lang === "ar" ? "المكتبة التعليمية" : "Learning library" },
+    {
+      kind: "group",
+      label: lang === "ar" ? "المزيد" : "More",
+      items: [
+        { path: "/verify", label: lang === "ar" ? "تحقق من شهادة" : "Verify certificate" },
+        { sectionId: "events", label: t.nav.events },
+        { path: "/careers", label: lang === "ar" ? "انضم للفريق" : "Join the team" },
+        { path: "/impact", label: lang === "ar" ? "أثرنا بالأرقام" : "Our impact" },
+        { path: "/consultation", label: lang === "ar" ? "تواصل معنا" : "Contact us" },
+      ],
+    },
   ];
 
   const isHome = location === "/" || location === "";
@@ -81,10 +91,7 @@ export function SiteHeader() {
   const goToSection = (id: string) => {
     setMobileOpen(false);
     if (isHome) {
-      const el = document.getElementById(id);
-      if (el) {
-        window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 80, behavior: "smooth" });
-      } else {
+      if (!scrollToPageSection(id)) {
         window.location.hash = id;
       }
     } else {
@@ -103,6 +110,17 @@ export function SiteHeader() {
   };
 
   const initials = (user?.firstName?.[0] || user?.email?.[0] || "U").toUpperCase();
+  // Fall back to the email only when there is no name to show.
+  const displayName =
+    [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || user?.email || "";
+
+  const handleLogout = async () => {
+    const returnTo = platformHome;
+    setUserMenuOpen(false);
+    setMobileOpen(false);
+    await logout();
+    navigate(`/login?redirect=${encodeURIComponent(returnTo)}`);
+  };
 
   const langButtons: { key: Lang; label: string }[] = [
     { key: "ar", label: "ع" },
@@ -130,7 +148,7 @@ export function SiteHeader() {
             بكلمة
           </button>
 
-          <nav className="hidden lg:flex items-center gap-5 font-medium">
+          <nav className="hidden xl:flex items-center gap-4 font-medium">
             {navItems.map((item) =>
               item.kind === "section" ? (
                 <button
@@ -140,7 +158,7 @@ export function SiteHeader() {
                 >
                   {item.label}
                 </button>
-              ) : (
+              ) : item.kind === "route" ? (
                 <button
                   key={`route-${item.path}`}
                   onClick={() => goToRoute(item.path)}
@@ -152,6 +170,55 @@ export function SiteHeader() {
                 >
                   {item.label}
                 </button>
+              ) : (
+                <div
+                  key={`group-${item.label}`}
+                  className="relative"
+                  onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node)) setResourcesOpen(false);
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setResourcesOpen((open) => !open)}
+                    aria-haspopup="menu"
+                    aria-expanded={resourcesOpen}
+                    className={`inline-flex items-center gap-1 text-sm transition-colors ${
+                      item.items.some((i) => "path" in i && isActiveRoute(i.path))
+                        ? "text-primary font-bold"
+                        : "text-foreground/80 hover:text-primary"
+                    }`}
+                  >
+                    {item.label}
+                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${resourcesOpen ? "rotate-180" : ""}`} aria-hidden />
+                  </button>
+                  {resourcesOpen && (
+                    <div
+                      role="menu"
+                      className="absolute top-full end-0 mt-3 w-52 rounded-2xl border border-border bg-background p-2 shadow-xl"
+                    >
+                      {item.items.map((entry) => (
+                        <button
+                          key={groupKey(entry)}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setResourcesOpen(false);
+                            if ("path" in entry) goToRoute(entry.path);
+                            else goToSection(entry.sectionId);
+                          }}
+                          className={`w-full rounded-xl px-3 py-2.5 text-start text-sm transition-colors hover:bg-secondary/50 ${
+                            "path" in entry && isActiveRoute(entry.path)
+                              ? "text-primary font-bold bg-primary/5"
+                              : "text-foreground/80"
+                          }`}
+                        >
+                          {entry.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )
             )}
             <Button
@@ -228,19 +295,24 @@ export function SiteHeader() {
                 {userMenuOpen && (
                   <>
                     <div className="fixed inset-0 z-30" onClick={() => setUserMenuOpen(false)} />
-                    <div className={`absolute top-full mt-1 w-56 bg-background border border-border rounded-xl shadow-lg overflow-hidden z-40 ${isRtl ? "start-0" : "end-0"}`}>
+                    <div className="absolute top-full mt-1 w-56 max-w-[calc(100vw-1.5rem)] bg-background border border-border rounded-xl shadow-lg overflow-hidden z-40 end-0">
                       <div className="px-3 py-2 border-b border-border">
-                        <p className="text-xs text-muted-foreground truncate" dir="ltr">{user?.email}</p>
+                        <p className="text-sm font-bold truncate" data-testid="account-menu-name">
+                          {displayName}
+                        </p>
+                        {displayName !== user?.email && (
+                          <p className="text-[11px] text-muted-foreground truncate" dir="ltr">{user?.email}</p>
+                        )}
                       </div>
                       <button
-                        onClick={() => { setUserMenuOpen(false); navigate("/dashboard"); }}
+                        onClick={() => { setUserMenuOpen(false); navigate(platformHome); }}
                         className="w-full text-start px-3 py-2 text-sm hover:bg-secondary/50 transition-colors flex items-center gap-2"
                       >
                         <LayoutDashboard className="w-4 h-4 text-primary" />
                         {isRtl ? "منصتي" : "My Platform"}
                       </button>
                       <button
-                        onClick={() => { setUserMenuOpen(false); navigate("/dashboard"); }}
+                        onClick={() => { setUserMenuOpen(false); navigate(platformHome); }}
                         className="w-full text-start px-3 py-2 text-sm hover:bg-secondary/50 transition-colors flex items-center gap-2"
                       >
                         <User className="w-4 h-4 text-muted-foreground" />
@@ -257,7 +329,7 @@ export function SiteHeader() {
                       )}
                       <div className="border-t border-border" />
                       <button
-                        onClick={() => { setUserMenuOpen(false); logout(); }}
+                        onClick={handleLogout}
                         className="w-full text-start px-3 py-2 text-sm hover:bg-secondary/50 text-destructive transition-colors flex items-center gap-2"
                       >
                         <LogOut className="w-4 h-4" />
@@ -269,7 +341,7 @@ export function SiteHeader() {
               </div>
             ) : (
               <button
-                onClick={() => navigate("/dashboard")}
+                onClick={() => navigate("/login")}
                 className="text-xs font-bold text-primary border border-primary/30 px-3 py-1.5 rounded-full hover:bg-primary/5 transition-colors whitespace-nowrap"
               >
                 {isRtl ? "تسجيل الدخول" : "Log in"}
@@ -279,7 +351,7 @@ export function SiteHeader() {
 
           {/* Mobile toggle */}
           <button
-            className="lg:hidden text-foreground p-1.5"
+            className="xl:hidden flex h-11 w-11 items-center justify-center rounded-lg text-foreground"
             onClick={() => setMobileOpen((o) => !o)}
             aria-label={isRtl ? "القائمة" : "Menu"}
           >
@@ -301,7 +373,7 @@ export function SiteHeader() {
             <div className="container mx-auto px-6 py-6">
               <div className="flex items-center justify-between mb-8">
                 <div className="logo-biklima text-3xl text-primary leading-none">بكلمة</div>
-                <button onClick={() => setMobileOpen(false)} className="p-2 text-foreground" aria-label="Close">
+                <button onClick={() => setMobileOpen(false)} className="p-2 text-foreground" aria-label={isRtl ? "إغلاق القائمة" : "Close menu"}>
                   <X size={26} />
                 </button>
               </div>
@@ -316,7 +388,7 @@ export function SiteHeader() {
                     >
                       {item.label}
                     </button>
-                  ) : (
+                  ) : item.kind === "route" ? (
                     <button
                       key={`m-route-${item.path}`}
                       onClick={() => goToRoute(item.path)}
@@ -326,6 +398,27 @@ export function SiteHeader() {
                     >
                       {item.label}
                     </button>
+                  ) : (
+                    <div key={`m-group-${item.label}`} className="border-b border-border py-3">
+                      <p className="text-xs font-bold text-muted-foreground mb-1">{item.label}</p>
+                      {item.items.map((entry) => (
+                        <button
+                          key={groupKey(entry)}
+                          type="button"
+                          onClick={() => {
+                            if ("path" in entry) goToRoute(entry.path);
+                            else goToSection(entry.sectionId);
+                          }}
+                          className={`block w-full text-lg font-serif text-start py-2 ${
+                            "path" in entry && isActiveRoute(entry.path)
+                              ? "text-primary font-bold"
+                              : "text-foreground/90"
+                          }`}
+                        >
+                          {entry.label}
+                        </button>
+                      ))}
+                    </div>
                   )
                 )}
               </nav>
@@ -343,7 +436,7 @@ export function SiteHeader() {
                   {isAuthenticated ? (
                     <>
                       <button
-                        onClick={() => { setMobileOpen(false); navigate("/dashboard"); }}
+                        onClick={() => { setMobileOpen(false); navigate(platformHome); }}
                         className="w-full text-center py-3 font-bold text-primary border border-primary/30 rounded-2xl hover:bg-primary/5 transition-colors flex items-center justify-center gap-2"
                       >
                         <LayoutDashboard className="w-4 h-4" />
@@ -359,7 +452,7 @@ export function SiteHeader() {
                         </button>
                       )}
                       <button
-                        onClick={() => { setMobileOpen(false); logout(); }}
+                        onClick={handleLogout}
                         className="w-full text-center py-2.5 text-sm text-muted-foreground hover:text-destructive border border-border rounded-2xl flex items-center justify-center gap-2"
                       >
                         <LogOut className="w-4 h-4" />
@@ -368,7 +461,7 @@ export function SiteHeader() {
                     </>
                   ) : (
                     <button
-                      onClick={() => { setMobileOpen(false); navigate("/dashboard"); }}
+                      onClick={() => { setMobileOpen(false); navigate("/login"); }}
                       className="w-full text-center py-3 font-bold text-primary border border-primary/30 rounded-2xl hover:bg-primary/5 transition-colors"
                     >
                       {isRtl ? "تسجيل الدخول / إنشاء حساب" : "Log in / Sign up"}

@@ -1,3 +1,4 @@
+import { SPEECH_EVAL_RUBRIC } from "@workspace/assessment";
 import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -13,7 +14,7 @@ import type { Role } from "@/hooks/use-me";
 import { AdminActivityEditor } from "@/components/admin-activity-editor";
 
 // ── Types ───────────────────────────────────────────────────────────────
-export type UserRecord = { id: string; email: string; firstName: string | null; lastName: string | null; role: Role; createdAt: string };
+export type UserRecord = { id: string; email: string; firstName: string | null; lastName: string | null; role: Role; isSuperAdmin?: boolean; emailVerified?: boolean; createdAt: string };
 export type CourseTrainerRecord = { id: string; userId: string; courseId: string; assignedAt: string; email: string; firstName: string | null; lastName: string | null; role: Role };
 export type SectionRecord = { id: string; courseId: string; titleAr: string; titleEn: string; sortOrder: number; isPublished: boolean };
 export type LessonResource = { titleAr: string; titleEn: string; url: string; type: string };
@@ -31,6 +32,8 @@ export type CourseRecord = {
   descriptionAr: string | null; descriptionEn: string | null;
   imageUrl: string | null; trailerUrl: string | null;
   price: number | null; discountPrice: number | null;
+  recordedPrice: number | null; zoomPrice: number | null; blendedPrice: number | null;
+  deliveryFormats: Array<"recorded" | "zoom" | "blended"> | null;
   level: string | null; language: string | null; category: string | null;
   instructorId: string | null; programId: string | null;
   whatYouLearnAr: string[] | null; whatYouLearnEn: string[] | null;
@@ -43,7 +46,7 @@ export type CourseRecord = {
 export type EnrollmentRecord = { id: string; userId: string; courseId: string; status: string; enrolledAt: string; userEmail: string | null; userFirstName: string | null; userLastName: string | null; courseTitle: string | null };
 export type RequestRecord = { id: string; applicantType: string; fullName: string; email: string; phone: string; programId: string; trainingType: string | null; status: string; createdAt: string; formData: unknown };
 export type OrderRecord = { id: string; workbookId: string; quantity: number; format: string; buyerName: string; buyerEmail: string; totalPrice: number | null; status: string; createdAt: string };
-export type LmsOrderRecord = { id: string; userId: string | null; courseId: string | null; courseTitle: string | null; buyerName: string; buyerEmail: string; buyerPhone: string; amount: number | null; currency: string; status: string; paymentNotes: string | null; adminNotes: string | null; createdAt: string };
+export type LmsOrderRecord = { id: string; userId: string | null; courseId: string | null; courseTitle: string | null; buyerName: string; buyerEmail: string; buyerPhone: string; amount: number | null; originalAmount: number | null; discountAmount: number; discountCode: string | null; deliveryFormat: "recorded" | "zoom" | "blended"; currency: string; status: string; paymentProvider: string | null; paymentSessionId: string | null; paymentIntentId: string | null; paidAt: string | null; cancelledAt: string | null; refundedAt: string | null; refundAmount: number; failureCode: string | null; paymentNotes: string | null; adminNotes: string | null; createdAt: string };
 export type Stats = { totalUsers: number; todaySignups: number; weekSignups: number; totalCourses: number; totalEnrollments: number; totalRequests: number; totalOrders: number; totalLmsOrders?: number };
 export type RevenueCourse = { courseId: string | null; courseTitleAr: string | null; courseTitleEn: string | null; revenue: number; orders: number };
 export type RevenueDay = { date: string; revenue: number; count: number };
@@ -133,10 +136,12 @@ export type AdminActivityRecord = {
 export type TopProgramRecord = { programId: string; requestCount: number };
 
 export type AdminPageKey =
-  | "overview" | "users" | "courses" | "enrollments"
+  | "overview" | "analytics" | "users" | "courses" | "enrollments"
+  | "in-person-courses"
   | "workbook-orders" | "assignments" | "reviews"
   | "speech-evaluations" | "home-page" | "workbooks" | "field-media"
   | "certificates" | "chat" | "settings"
+  | "discount-codes"
   | "leads" | "pipeline" | "tasks" | "automations"
   | "message-templates" | "funnels"
   | "audit-log" | "feature-flags" | "impact-stats"
@@ -152,8 +157,10 @@ export type AdminPageKey =
 export const PAGE_VISIBILITY: Record<AdminPageKey, Role[]> = {
   // Trainers no longer land on the global admin overview — they go to /trainer.
   overview: ["admin", "supervisor", "sales"],
+  analytics: ["admin"],
   users: ["admin"],
   courses: ["admin", "supervisor", "trainer"],
+  "in-person-courses": ["admin", "supervisor", "sales"],
   enrollments: ["admin", "supervisor", "sales", "trainer"],
   "workbook-orders": ["admin", "supervisor", "sales"],
   assignments: ["admin", "supervisor", "trainer"],
@@ -168,6 +175,7 @@ export const PAGE_VISIBILITY: Record<AdminPageKey, Role[]> = {
   // Live chat with site visitors — sales + admin handle replies.
   chat: ["admin", "sales"],
   settings: ["admin"],
+  "discount-codes": ["admin"],
   // ── Growth Center (CRM) — admin/sales only; supervisor excluded ────────
   leads: ["admin", "sales"],
   pipeline: ["admin", "sales"],
@@ -282,15 +290,9 @@ export type SpeechEvaluationRecord = {
   updatedAt: string;
 };
 
-export const RUBRIC_CRITERIA: { key: string; labelAr: string }[] = [
-  { key: "clarity", labelAr: "الوضوح" },
-  { key: "voice", labelAr: "الصوت" },
-  { key: "body_language", labelAr: "لغة الجسد" },
-  { key: "structure", labelAr: "الهيكلة" },
-  { key: "content", labelAr: "المحتوى" },
-  { key: "presence", labelAr: "الحضور" },
-  { key: "impact", labelAr: "التأثير" },
-];
+export const RUBRIC_CRITERIA: { key: string; labelAr: string }[] = SPEECH_EVAL_RUBRIC.criteria.map(
+  (c) => ({ key: c.key, labelAr: c.titleAr }),
+);
 
 export const PROGRAM_RECOMMENDATION_OPTIONS: {
   value: "core" | "tot" | "teachers" | "children" | "none";
@@ -600,7 +602,15 @@ type AttStatus = "present" | "absent" | "excused";
 type LearnerRow = { userId: string; firstName: string | null; lastName: string | null; email: string };
 type AttendanceEntry = { id: string; lessonId: string; userId: string; status: AttStatus; note: string | null };
 
-export function AttendanceButton({ lesson }: { lesson: LessonRecord }) {
+export function AttendanceButton({
+  lesson,
+  onSaved,
+  triggerLabel,
+}: {
+  lesson: LessonRecord;
+  onSaved?: () => void;
+  triggerLabel?: string;
+}) {
   const apiBase = getApiBase();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -654,6 +664,7 @@ export function AttendanceButton({ lesson }: { lesson: LessonRecord }) {
       if (r.ok) {
         const d = await r.json();
         setSavedMsg(`تم حفظ ${d.written ?? 0} تغيير`);
+        onSaved?.();
         setTimeout(() => setSavedMsg(""), 3000);
       } else {
         setSavedMsg("فشل الحفظ");
@@ -664,14 +675,15 @@ export function AttendanceButton({ lesson }: { lesson: LessonRecord }) {
   return (
     <>
       <Button
-        variant="ghost"
+        variant={triggerLabel ? "outline" : "ghost"}
         size="sm"
         onClick={handleOpen}
-        className="h-6 w-6 p-0 text-emerald-600 shrink-0"
+        className={triggerLabel ? "min-h-11 gap-1.5 text-emerald-700 shrink-0" : "h-6 w-6 p-0 text-emerald-600 shrink-0"}
         title="حضور الجلسة"
         data-testid={`attendance-btn-${lesson.id}`}
       >
-        <Users className="w-3 h-3" />
+        <Users className="w-3.5 h-3.5" />
+        {triggerLabel}
       </Button>
       {open && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setOpen(false)}>

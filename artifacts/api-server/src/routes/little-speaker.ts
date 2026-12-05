@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { Router, type IRouter, type Request, type Response } from "express";
 import {
   db,
@@ -17,28 +18,38 @@ import {
   lessonActivitiesTable,
   certificatesTable,
   notificationsTable,
+  assignmentsTable,
+  assignmentSubmissionsTable,
+  lessonSessionAttendanceTable,
 } from "@workspace/db";
 import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { isSupervisorOrAdmin, requireRole } from "../lib/admin.js";
+import { isCourseTrainer, enrolledCourseIds, trainerCourseIds } from "../lib/course-access.js";
 import { createNotification } from "../lib/notifications.js";
+import { applyAdHocLimit } from "../middlewares/security.js";
 
 const router: IRouter = Router();
 
 // ── helpers ─────────────────────────────────────────────────────────────
+/**
+ * An invite code that cannot be guessed from other invite codes.
+ *
+ * This grants a stranger a parent's view of a child's account — their
+ * evaluations, live sessions and messages — so it is a credential, not a
+ * convenience id. Math.random() is not a CSPRNG: its internal state can be
+ * recovered from a handful of observed outputs, so anyone who requested a few
+ * invites of their own could predict the codes issued to other families.
+ * randomInt() draws from the OS entropy source and rejects modulo bias.
+ *
+ * The alphabet still excludes I, O, 0 and 1 so a code stays readable when a
+ * parent copies it off a screen by hand.
+ */
 function genCode(len = 8): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let s = "";
-  for (let i = 0; i < len; i++) s += alphabet[Math.floor(Math.random() * alphabet.length)];
+  for (let i = 0; i < len; i++) s += alphabet[randomInt(alphabet.length)];
   return s;
-}
-
-async function isCourseTrainer(userId: string, courseId: string): Promise<boolean> {
-  const [row] = await db.select({ id: courseTrainersTable.id })
-    .from(courseTrainersTable)
-    .where(and(eq(courseTrainersTable.userId, userId), eq(courseTrainersTable.courseId, courseId)))
-    .limit(1);
-  return !!row;
 }
 
 // --- LIVE SESSIONS (Zoom links per lesson) ---
@@ -108,7 +119,7 @@ router.put("/admin/lessons/:lessonId/live-session", async (req: Request, res: Re
 
     // Notify enrolled students
     const students = await db.select({ userId: enrollmentsTable.userId })
-      .from(enrollmentsTable).where(eq(enrollmentsTable.courseId, lesson.courseId));
+      .from(enrollmentsTable).where(and(eq(enrollmentsTable.courseId, lesson.courseId), eq(enrollmentsTable.status, "active")));
     for (const s of students) {
       await createNotification({
         userId: s.userId,
@@ -132,9 +143,7 @@ router.get("/my/live-sessions", async (req: Request, res: Response) => {
   if (!req.isAuthenticated() || !req.user?.id) { res.status(401).json({ error: "Not authenticated" }); return; }
   const userId = req.user.id;
   try {
-    const enrolls = await db.select({ courseId: enrollmentsTable.courseId })
-      .from(enrollmentsTable).where(eq(enrollmentsTable.userId, userId));
-    const courseIds = enrolls.map(e => e.courseId);
+    const courseIds = await enrolledCourseIds(userId);
     if (courseIds.length === 0) { res.json({ sessions: [] }); return; }
     const lessons = await db.select({ id: lessonsTable.id, courseId: lessonsTable.courseId, lessonTitleAr: lessonsTable.titleAr })
       .from(lessonsTable).where(inArray(lessonsTable.courseId, courseIds));
@@ -167,7 +176,7 @@ router.get("/parent/live-sessions", async (req: Request, res: Response) => {
       .map(r => r.studentUserId);
     if (children.length === 0) { res.json({ sessions: [] }); return; }
     const enrolls = await db.select({ courseId: enrollmentsTable.courseId, userId: enrollmentsTable.userId })
-      .from(enrollmentsTable).where(inArray(enrollmentsTable.userId, children));
+      .from(enrollmentsTable).where(and(inArray(enrollmentsTable.userId, children), eq(enrollmentsTable.status, "active")));
     const courseIds = Array.from(new Set(enrolls.map(e => e.courseId)));
     if (courseIds.length === 0) { res.json({ sessions: [] }); return; }
     const lessons = await db.select({ id: lessonsTable.id, courseId: lessonsTable.courseId, lessonTitleAr: lessonsTable.titleAr })
@@ -183,7 +192,21 @@ router.get("/parent/live-sessions", async (req: Request, res: Response) => {
     const courses = await db.select({ id: coursesTable.id, slug: coursesTable.slug, titleAr: coursesTable.titleAr })
       .from(coursesTable).where(inArray(coursesTable.id, courseIds));
     const courseMap = new Map(courses.map(c => [c.id, c]));
-    res.json({ sessions: sessions.map(s => decorateSession(s, lessonMap, courseMap)) });
+    const studentsByCourse = new Map<string, string[]>();
+    for (const enrollment of enrolls) {
+      studentsByCourse.set(enrollment.courseId, [
+        ...(studentsByCourse.get(enrollment.courseId) ?? []),
+        enrollment.userId,
+      ]);
+    }
+    res.json({ sessions: sessions.map((session) => {
+      const decorated = decorateSession(session, lessonMap, courseMap);
+      const lesson = lessonMap.get(session.lessonId);
+      return {
+        ...decorated,
+        studentUserIds: lesson ? studentsByCourse.get(lesson.courseId) ?? [] : [],
+      };
+    }) });
   } catch (err) {
     req.log.error({ err }, "list parent live-sessions failed");
     res.status(500).json({ error: "Failed" });
@@ -195,7 +218,7 @@ router.get("/parent/live-sessions", async (req: Request, res: Response) => {
 function decorateSession(
   s: { lessonId: string; scheduledAt: Date; durationMinutes: number; status: string } & Record<string, unknown>,
   lessonMap: Map<string, { lessonTitleAr: string | null; courseId: string }>,
-  courseMap: Map<string, { slug: string; titleAr: string }>,
+  courseMap: Map<string, { slug: string | null; titleAr: string }>,
 ) {
   const l = lessonMap.get(s.lessonId);
   const c = l ? courseMap.get(l.courseId) : null;
@@ -256,6 +279,14 @@ router.post("/parent/redeem", async (req: Request, res: Response) => {
   const me = req.user;
   const code = String((req.body ?? {}).inviteCode ?? "").trim().toUpperCase();
   if (!code) { res.status(400).json({ error: "inviteCode required" }); return; }
+  // A wrong code here is a miss against a child's account, so guessing gets a
+  // budget. Counted per account and per IP: the account limit stops one signed
+  // -in attacker, the IP limit stops them cycling through throwaway accounts.
+  // Charged only after the code parses, so a fat-fingered empty submit costs a
+  // parent nothing. Ten an hour is far above any real parent's need and far
+  // below what brute force requires against a 32^8 space.
+  if (!applyAdHocLimit(res, `parent-redeem:user:${me.id}`, 10, 60 * 60 * 1000)) return;
+  if (!applyAdHocLimit(res, `parent-redeem:ip:${req.ip ?? "unknown"}`, 20, 60 * 60 * 1000)) return;
   try {
     const [link] = await db.select().from(parentLinksTable)
       .where(eq(parentLinksTable.inviteCode, code)).limit(1);
@@ -319,26 +350,114 @@ router.get("/parent/children", async (req: Request, res: Response) => {
     }).from(usersTable).where(inArray(usersTable.id, studentIds));
     const studentMap = new Map(students.map(s => [s.id, s]));
 
-    // Compute per-child summary
+    // Compute a real weekly summary from the same LMS records used by the
+    // student and trainer workspaces.
+    const weekStart = new Date(Date.now() - 7 * 24 * 60 * 60_000);
+    const now = new Date();
     const summaries: Array<Record<string, unknown>> = [];
     for (const link of links) {
       const s = studentMap.get(link.studentUserId);
       if (!s) continue;
-      const [enrollCount] = await db.select({ c: sql<number>`count(*)::int` })
-        .from(enrollmentsTable).where(eq(enrollmentsTable.userId, link.studentUserId));
+      const activeEnrollments = await db.select({ courseId: enrollmentsTable.courseId })
+        .from(enrollmentsTable).where(and(eq(enrollmentsTable.userId, link.studentUserId), eq(enrollmentsTable.status, "active")));
+      const courseIds = activeEnrollments.map((enrollment) => enrollment.courseId);
       const [doneLessons] = await db.select({ c: sql<number>`count(*)::int` })
         .from(lessonProgressTable)
         .where(and(eq(lessonProgressTable.userId, link.studentUserId), eq(lessonProgressTable.completed, true)));
       const [submissions] = await db.select({ c: sql<number>`count(*)::int` })
         .from(activitySubmissionsTable)
         .where(and(eq(activitySubmissionsTable.userId, link.studentUserId), eq(activitySubmissionsTable.status, "completed")));
+      const [weeklyLessons] = await db.select({ c: sql<number>`count(*)::int` })
+        .from(lessonProgressTable)
+        .where(and(
+          eq(lessonProgressTable.userId, link.studentUserId),
+          eq(lessonProgressTable.completed, true),
+          gte(lessonProgressTable.completedAt, weekStart),
+        ));
+      const [weeklyActivities] = await db.select({ c: sql<number>`count(*)::int` })
+        .from(activitySubmissionsTable)
+        .where(and(
+          eq(activitySubmissionsTable.userId, link.studentUserId),
+          eq(activitySubmissionsTable.status, "completed"),
+          gte(activitySubmissionsTable.createdAt, weekStart),
+        ));
+      const attendanceRows = await db.select({ status: lessonSessionAttendanceTable.status })
+        .from(lessonSessionAttendanceTable)
+        .where(and(
+          eq(lessonSessionAttendanceTable.userId, link.studentUserId),
+          gte(lessonSessionAttendanceTable.markedAt, weekStart),
+        ));
+      const attendance = attendanceRows.reduce((counts, row) => {
+        counts[row.status] += 1;
+        return counts;
+      }, { present: 0, absent: 0, excused: 0 });
+
+      let nextAssignment: { id: string; titleAr: string; dueAt: Date | null; status: "pending" | "submitted" | "reviewed" } | null = null;
+      let courseProgress: Array<{ courseId: string; titleAr: string; completedLessons: number; totalLessons: number; progressPct: number }> = [];
+      if (courseIds.length > 0) {
+        const [upcoming] = await db.select({ id: assignmentsTable.id, titleAr: assignmentsTable.titleAr, dueAt: assignmentsTable.dueAt })
+          .from(assignmentsTable)
+          .where(and(
+            inArray(assignmentsTable.courseId, courseIds),
+            eq(assignmentsTable.isPublished, true),
+            gte(assignmentsTable.dueAt, now),
+          ))
+          .orderBy(asc(assignmentsTable.dueAt))
+          .limit(1);
+        if (upcoming) {
+          const [submission] = await db.select({ status: assignmentSubmissionsTable.status })
+            .from(assignmentSubmissionsTable)
+            .where(and(
+              eq(assignmentSubmissionsTable.assignmentId, upcoming.id),
+              eq(assignmentSubmissionsTable.userId, link.studentUserId),
+            ))
+            .limit(1);
+          nextAssignment = { ...upcoming, status: submission?.status ?? "pending" };
+        }
+
+        const activeCourses = await db.select({ id: coursesTable.id, titleAr: coursesTable.titleAr })
+          .from(coursesTable)
+          .where(inArray(coursesTable.id, courseIds));
+        const publishedLessons = await db.select({ id: lessonsTable.id, courseId: lessonsTable.courseId })
+          .from(lessonsTable)
+          .where(and(inArray(lessonsTable.courseId, courseIds), eq(lessonsTable.isPublished, true)));
+        const lessonIds = publishedLessons.map((lesson) => lesson.id);
+        const completedRows = lessonIds.length > 0
+          ? await db.select({ lessonId: lessonProgressTable.lessonId })
+            .from(lessonProgressTable)
+            .where(and(
+              eq(lessonProgressTable.userId, link.studentUserId),
+              eq(lessonProgressTable.completed, true),
+              inArray(lessonProgressTable.lessonId, lessonIds),
+            ))
+          : [];
+        const completedSet = new Set(completedRows.map((row) => row.lessonId));
+        courseProgress = activeCourses.map((course) => {
+          const courseLessons = publishedLessons.filter((lesson) => lesson.courseId === course.id);
+          const completed = courseLessons.filter((lesson) => completedSet.has(lesson.id)).length;
+          return {
+            courseId: course.id,
+            titleAr: course.titleAr,
+            completedLessons: completed,
+            totalLessons: courseLessons.length,
+            progressPct: courseLessons.length > 0 ? Math.round((completed / courseLessons.length) * 100) : 0,
+          };
+        });
+      }
       summaries.push({
         linkId: link.id,
         relationshipAr: link.relationshipAr,
         student: s,
-        enrolledCourses: enrollCount?.c ?? 0,
+        enrolledCourses: courseIds.length,
         completedLessons: doneLessons?.c ?? 0,
         completedActivities: submissions?.c ?? 0,
+        weekly: {
+          completedLessons: weeklyLessons?.c ?? 0,
+          completedActivities: weeklyActivities?.c ?? 0,
+          attendance,
+        },
+        courseProgress,
+        nextAssignment,
       });
     }
     res.json({ children: summaries });
@@ -395,11 +514,10 @@ router.get("/messages/contacts", async (req: Request, res: Response) => {
   try {
     const ids = new Set<string>();
     if (myRole === "trainer" || isSupervisorOrAdmin(req)) {
-      const myCourses = (await db.select({ courseId: courseTrainersTable.courseId })
-        .from(courseTrainersTable).where(eq(courseTrainersTable.userId, me))).map(r => r.courseId);
+      const myCourses = await trainerCourseIds(me);
       if (myCourses.length > 0) {
         const students = await db.select({ userId: enrollmentsTable.userId })
-          .from(enrollmentsTable).where(inArray(enrollmentsTable.courseId, myCourses));
+          .from(enrollmentsTable).where(and(inArray(enrollmentsTable.courseId, myCourses), eq(enrollmentsTable.status, "active")));
         const studentIds = students.map(s => s.userId);
         for (const sid of studentIds) ids.add(sid);
         if (studentIds.length > 0) {
@@ -417,7 +535,7 @@ router.get("/messages/contacts", async (req: Request, res: Response) => {
       for (const cid of children) ids.add(cid);
       if (children.length > 0) {
         const courseIds = (await db.select({ courseId: enrollmentsTable.courseId })
-          .from(enrollmentsTable).where(inArray(enrollmentsTable.userId, children))).map(r => r.courseId);
+          .from(enrollmentsTable).where(and(inArray(enrollmentsTable.userId, children), eq(enrollmentsTable.status, "active")))).map(r => r.courseId);
         if (courseIds.length > 0) {
           const trainers = await db.select({ userId: courseTrainersTable.userId })
             .from(courseTrainersTable).where(inArray(courseTrainersTable.courseId, courseIds));
@@ -427,7 +545,7 @@ router.get("/messages/contacts", async (req: Request, res: Response) => {
     } else {
       // Student → trainers of their enrolled courses.
       const myCourses = (await db.select({ courseId: enrollmentsTable.courseId })
-        .from(enrollmentsTable).where(eq(enrollmentsTable.userId, me))).map(r => r.courseId);
+        .from(enrollmentsTable).where(and(eq(enrollmentsTable.userId, me), eq(enrollmentsTable.status, "active")))).map(r => r.courseId);
       if (myCourses.length > 0) {
         const trainers = await db.select({ userId: courseTrainersTable.userId })
           .from(courseTrainersTable).where(inArray(courseTrainersTable.courseId, myCourses));
@@ -478,18 +596,17 @@ router.post("/messages/threads", async (req: Request, res: Response) => {
       allowed = true;
     } else if (myRole === "trainer") {
       // Find courses this trainer teaches.
-      const myCourses = (await db.select({ courseId: courseTrainersTable.courseId })
-        .from(courseTrainersTable).where(eq(courseTrainersTable.userId, me))).map(r => r.courseId);
+      const myCourses = await trainerCourseIds(me);
       if (myCourses.length > 0) {
         // Recipient is an enrolled student?
         const [enrolled] = await db.select({ id: enrollmentsTable.id }).from(enrollmentsTable)
-          .where(and(eq(enrollmentsTable.userId, recipientId), inArray(enrollmentsTable.courseId, myCourses)))
+          .where(and(eq(enrollmentsTable.userId, recipientId), inArray(enrollmentsTable.courseId, myCourses), eq(enrollmentsTable.status, "active")))
           .limit(1);
         if (enrolled) allowed = true;
         else {
           // Recipient is a parent of an enrolled student?
           const myStudentIds = (await db.select({ userId: enrollmentsTable.userId })
-            .from(enrollmentsTable).where(inArray(enrollmentsTable.courseId, myCourses))).map(r => r.userId);
+            .from(enrollmentsTable).where(and(inArray(enrollmentsTable.courseId, myCourses), eq(enrollmentsTable.status, "active")))).map(r => r.userId);
           if (myStudentIds.length > 0) {
             const [pl] = await db.select({ id: parentLinksTable.id }).from(parentLinksTable)
               .where(and(
@@ -503,8 +620,7 @@ router.post("/messages/threads", async (req: Request, res: Response) => {
       }
     } else if (recipient.role === "trainer") {
       // Student or parent → trainer: trainer must teach a relevant course.
-      const trainerCourses = (await db.select({ courseId: courseTrainersTable.courseId })
-        .from(courseTrainersTable).where(eq(courseTrainersTable.userId, recipientId))).map(r => r.courseId);
+      const trainerCourses = await trainerCourseIds(recipientId);
       if (trainerCourses.length > 0) {
         if (myRole === "parent") {
           const myChildren = (await db.select({ studentUserId: parentLinksTable.studentUserId })
@@ -513,14 +629,14 @@ router.post("/messages/threads", async (req: Request, res: Response) => {
             .map(r => r.studentUserId);
           if (myChildren.length > 0) {
             const [enr] = await db.select({ id: enrollmentsTable.id }).from(enrollmentsTable)
-              .where(and(inArray(enrollmentsTable.userId, myChildren), inArray(enrollmentsTable.courseId, trainerCourses)))
+              .where(and(inArray(enrollmentsTable.userId, myChildren), inArray(enrollmentsTable.courseId, trainerCourses), eq(enrollmentsTable.status, "active")))
               .limit(1);
             if (enr) allowed = true;
           }
         } else {
           // Student → must be enrolled in at least one of trainer's courses.
           const [enr] = await db.select({ id: enrollmentsTable.id }).from(enrollmentsTable)
-            .where(and(eq(enrollmentsTable.userId, me), inArray(enrollmentsTable.courseId, trainerCourses)))
+            .where(and(eq(enrollmentsTable.userId, me), inArray(enrollmentsTable.courseId, trainerCourses), eq(enrollmentsTable.status, "active")))
             .limit(1);
           if (enr) allowed = true;
         }
@@ -667,7 +783,7 @@ router.post("/messages/courses/:courseId/broadcast", async (req: Request, res: R
       res.status(403).json({ error: "Not authorized for this course" }); return;
     }
     const students = await db.select({ userId: enrollmentsTable.userId })
-      .from(enrollmentsTable).where(eq(enrollmentsTable.courseId, courseId));
+      .from(enrollmentsTable).where(and(eq(enrollmentsTable.courseId, courseId), eq(enrollmentsTable.status, "active")));
     if (students.length === 0) { res.json({ thread: null, recipients: 0 }); return; }
 
     const [thread] = await db.insert(messageThreadsTable).values({
@@ -802,7 +918,7 @@ async function runLiveSessionReminders(): Promise<number> {
         .from(lessonsTable).where(eq(lessonsTable.id, s.lessonId)).limit(1);
       if (!lesson) continue;
       const enrolled = await db.select({ userId: enrollmentsTable.userId })
-        .from(enrollmentsTable).where(eq(enrollmentsTable.courseId, lesson.courseId));
+        .from(enrollmentsTable).where(and(eq(enrollmentsTable.courseId, lesson.courseId), eq(enrollmentsTable.status, "active")));
       const studentIds = enrolled.map(e => e.userId);
       const parents = studentIds.length > 0
         ? await db.select({ parentUserId: parentLinksTable.parentUserId })

@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useLocation } from "wouter";
 import { AppShell } from "@/components/app-shell";
 import { useMe, type Role } from "@/hooks/use-me";
@@ -9,7 +9,7 @@ import {
   ClipboardList, Star, Mic2, Settings as SettingsIcon,
   Layout as LayoutIcon, FileText, Film, ShieldCheck, MessageCircle,
   UserPlus, KanbanSquare, ListTodo, Zap, MessageSquareText, Filter,
-  ScrollText, ToggleRight, Sparkles,
+  ScrollText, ToggleRight, Sparkles, BadgePercent, CalendarDays, ChevronDown,
 } from "lucide-react";
 
 type NavItem = {
@@ -29,6 +29,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "نظرة عامة",
     items: [
       { key: "overview", label: "نظرة عامة", href: "/admin/overview", icon: <BarChart3 className="w-4 h-4" /> },
+      { key: "analytics", label: "التحليلات", href: "/admin/analytics", icon: <BarChart3 className="w-4 h-4" /> },
     ],
   },
   {
@@ -47,6 +48,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "نظام التعلّم (LMS)",
     items: [
       { key: "courses",            label: "الدورات",            href: "/admin/courses",            icon: <BookOpen className="w-4 h-4" /> },
+      { key: "in-person-courses",  label: "الدورات الوجاهية",   href: "/admin/in-person-courses",  icon: <CalendarDays className="w-4 h-4" /> },
       { key: "enrollments",        label: "التسجيلات",          href: "/admin/enrollments",        icon: <GraduationCap className="w-4 h-4" /> },
       { key: "workbook-orders",    label: "طلبات الكراسات",     href: "/admin/workbook-orders",    icon: <ShoppingCart className="w-4 h-4" /> },
       { key: "speech-evaluations", label: "طلبات تقييم الخطاب", href: "/admin/speech-evaluations", icon: <Mic2 className="w-4 h-4" /> },
@@ -70,6 +72,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: "users",          label: "المستخدمون",     href: "/admin/users",          icon: <Users className="w-4 h-4" /> },
       { key: "settings",       label: "إعدادات الموقع", href: "/admin/settings",       icon: <SettingsIcon className="w-4 h-4" /> },
+      { key: "discount-codes", label: "أكواد الخصم",    href: "/admin/discount-codes", icon: <BadgePercent className="w-4 h-4" /> },
       { key: "policies",       label: "الشروط والسياسات", href: "/admin/policies",     icon: <ScrollText className="w-4 h-4" /> },
       { key: "feature-flags",  label: "تفعيل الميزات",  href: "/admin/feature-flags",  icon: <ToggleRight className="w-4 h-4" /> },
       { key: "audit-log",      label: "سجل العمليات",   href: "/admin/audit-log",      icon: <ScrollText className="w-4 h-4" /> },
@@ -98,6 +101,19 @@ export function AdminLayout({
     .map((g) => ({ ...g, items: g.items.filter((i) => canSee(role, i.key)) }))
     .filter((g) => g.items.length > 0);
   const allVisible = visibleGroups.flatMap((g) => g.items);
+  const activeGroupLabel = visibleGroups.find((group) => group.items.some((item) => item.key === activeKey))?.label;
+  const [openGroups, setOpenGroups] = useState<Set<string>>(
+    () => new Set(activeGroupLabel ? [activeGroupLabel] : visibleGroups[0]?.label ? [visibleGroups[0].label] : []),
+  );
+
+  const toggleGroup = (label: string) => {
+    setOpenGroups((current) => {
+      const next = new Set(current);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      return next;
+    });
+  };
 
   // Trainers always land on /trainer, not the global admin overview.
   if (role === "trainer" && activeKey === "overview") {
@@ -125,19 +141,46 @@ export function AdminLayout({
 
   return (
     <AppShell containerClassName="container mx-auto px-3 sm:px-4 py-4 sm:py-6">
+      <div className="lg:hidden sticky top-16 z-30 -mx-3 -mt-4 mb-4 border-b border-border bg-background/95 px-3 py-3 shadow-sm backdrop-blur-xl sm:-mx-4 sm:px-4">
+        <label htmlFor="admin-mobile-navigation" className="mb-1.5 block text-sm font-bold">
+          الانتقال داخل لوحة الإدارة
+        </label>
+        <select
+          id="admin-mobile-navigation"
+          value={activeKey}
+          onChange={(event) => {
+            const target = allVisible.find((item) => item.key === event.target.value);
+            if (target) navigate(target.href);
+          }}
+          className="min-h-11 w-full rounded-xl border border-border bg-card px-3 py-2 text-sm font-medium shadow-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+        >
+          {visibleGroups.map((group) => (
+            <optgroup key={group.label} label={group.label}>
+              {group.items.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+            </optgroup>
+          ))}
+        </select>
+      </div>
       <div className="flex flex-col lg:flex-row gap-4 lg:gap-6">
         {/* Sidebar */}
-        <aside className="lg:w-60 shrink-0">
+        <aside className="hidden lg:block lg:w-60 shrink-0">
           <nav className="bg-card border border-border rounded-2xl p-2 sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto">
             <p className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold px-3 pt-2 pb-1">
               لوحة الإدارة
             </p>
             {visibleGroups.map((group, gi) => (
               <div key={group.label} className={gi === 0 ? "" : "mt-3 pt-2 border-t border-border/50"}>
-                <p className="text-[10px] uppercase tracking-wider text-muted-foreground/70 font-semibold px-3 py-1.5">
-                  {group.label}
-                </p>
-                <ul className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(group.label)}
+                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-start text-[11px] font-bold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  aria-expanded={openGroups.has(group.label)}
+                >
+                  <span>{group.label}</span>
+                  <ChevronDown className={`h-3.5 w-3.5 transition-transform ${openGroups.has(group.label) ? "rotate-180" : ""}`} />
+                </button>
+                <div className={`grid transition-[grid-template-rows,opacity] duration-200 ${openGroups.has(group.label) ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-60"}`}>
+                  <ul className="min-h-0 space-y-0.5 overflow-hidden">
                   {group.items.map((item) => {
                     const isActive = item.key === activeKey;
                     return (
@@ -156,14 +199,15 @@ export function AdminLayout({
                       </li>
                     );
                   })}
-                </ul>
+                  </ul>
+                </div>
               </div>
             ))}
           </nav>
         </aside>
 
         {/* Main content */}
-        <main className="flex-1 min-w-0 space-y-4">{children}</main>
+        <section className="flex-1 min-w-0 space-y-4" data-admin-workspace aria-label="محتوى لوحة الإدارة">{children}</section>
       </div>
     </AppShell>
   );
